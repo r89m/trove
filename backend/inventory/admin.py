@@ -1,4 +1,6 @@
+from django import forms
 from django.contrib import admin
+from django.core.exceptions import ValidationError
 
 from .models import Box, Item, LabelTemplate, Location, MoveEvent, Photo, ShareLink
 
@@ -16,14 +18,38 @@ class PhotoInline(admin.TabularInline):
     extra = 0
 
 
+class LocationForm(forms.ModelForm):
+    class Meta:
+        model = Location
+        fields = "__all__"
+
+    def clean(self):
+        data = super().clean()
+        # Checked against the stored grid, which is what the slot positions currently follow.
+        if self.instance.pk and not self.errors:
+            stored = Location.objects.get(pk=self.instance.pk)
+            try:
+                stored.grid_moves(data.get("grid_columns"), data.get("grid_rows"))
+            except ValidationError as e:
+                self.add_error(None, e)
+        return data
+
+
 @admin.register(Location)
 class LocationAdmin(admin.ModelAdmin):
-    list_display = ("path", "code", "kind", "position")
-    fields = ("code", "name", "kind", "parent", "position")
+    form = LocationForm
+    list_display = ("path", "code", "kind", "position", "grid_columns", "grid_rows", "behind")
+    fields = ("code", "name", "kind", "parent", "position", "grid_columns", "grid_rows", "behind")
     readonly_fields = ("code",)
     list_filter = ("kind",)
     search_fields = ("name", "items__name")
     inlines = [ItemInline, PhotoInline]
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            # Keep every slot in its row and column when the grid is resized.
+            Location.objects.get(pk=obj.pk).set_grid(obj.grid_columns, obj.grid_rows)
+        super().save_model(request, obj, form, change)
 
 
 @admin.register(Box)

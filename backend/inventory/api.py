@@ -21,7 +21,20 @@ from ninja.security import django_auth
 from PIL import Image, ImageOps
 
 from .labels import box_label, location_label, render_label_pdf
-from .models import Box, Item, LabelTemplate, Location, MoveEvent, Photo, ShareLink
+from .models import (
+    MAX_GRID_COLUMNS,
+    MAX_GRID_ROWS,
+    Box,
+    Item,
+    LabelTemplate,
+    Location,
+    MoveEvent,
+    Photo,
+    ShareLink,
+    same_cell,
+    things_behind,
+    things_in_front,
+)
 from .views import serve_protected
 
 MAX_PHOTO_PX = 2000
@@ -53,6 +66,9 @@ class CredentialsIn(Schema):
     password: str
 
 
+GRID_REF_DESCRIPTION = 'The slot as a grid cell, e.g. "B2", when the parent has a grid and it is placed'
+
+
 class LocationOut(Schema):
     id: int
     code: str
@@ -61,6 +77,10 @@ class LocationOut(Schema):
     kind: Location.Kind
     parent_id: int | None
     position: int | None
+    grid_ref: str | None = Field(description=GRID_REF_DESCRIPTION)
+    grid_columns: int | None
+    grid_rows: int | None
+    behind_id: int | None = Field(description="The location directly behind this one")
     path: str
     box_count: int
 
@@ -68,12 +88,21 @@ class LocationOut(Schema):
     def resolve_box_count(obj) -> int:
         return obj.boxes.count()
 
+    @staticmethod
+    def resolve_grid_ref(obj) -> str | None:
+        return obj.parent.grid_ref(obj.position) if obj.parent_id else None
+
 
 class LocationIn(Schema):
+    """A grid needs both columns and rows; leave both out (or null) for a plain list."""
+
     name: str
     kind: Location.Kind = Location.Kind.ROOM
     parent_id: int | None = None
     position: int | None = Field(None, ge=1)
+    grid_columns: int | None = Field(None, ge=1, le=MAX_GRID_COLUMNS)
+    grid_rows: int | None = Field(None, ge=1, le=MAX_GRID_ROWS)
+    behind_id: int | None = None
 
 
 class ItemOut(Schema):
@@ -108,16 +137,27 @@ class SlotOut(Schema):
     name: str
     kind: Location.Kind | None = None
     position: int | None
+    grid_ref: str | None = Field(description=GRID_REF_DESCRIPTION)
     cover_photo_url: str | None
     item_names: list[str] = Field(description=f"The first {SLOT_ITEM_PREVIEW} items, by name")
     item_count: int
     box_count: int | None = Field(None, description="Boxes anywhere inside a child location")
 
 
+class CellOut(Schema):
+    """One cell of a location's grid."""
+
+    position: int
+    grid_ref: str
+    behind: list[str] = Field(description="Names of what is in the same cell of the location behind")
+
+
 class LocationDetail(LocationOut):
     items: list[ItemOut]
     photos: list[PhotoOut]
     slots: list[SlotOut] = Field(description="Child locations and boxes in physical order")
+    cells: list[CellOut] = Field(description="The grid's cells row by row, from A1; empty without a grid")
+    behind_name: str | None = Field(description="Name of the location directly behind this one")
 
 
 class SlotPositionIn(Schema):
@@ -131,6 +171,8 @@ class LocationMatch(Schema):
     name: str
     kind: Location.Kind
     path: str
+    position: int | None
+    grid_ref: str | None = Field(description=GRID_REF_DESCRIPTION)
     cover_photo_url: str | None
     matched_items: list[str]
 
@@ -153,6 +195,7 @@ class BoxSummary(Schema):
     location_id: int | None
     location_path: str
     position: int | None
+    grid_ref: str | None = Field(description=GRID_REF_DESCRIPTION)
     photo_count: int
     cover_photo_url: str | None
     matched_items: list[str] = []
@@ -161,6 +204,10 @@ class BoxSummary(Schema):
     @staticmethod
     def resolve_location_path(obj) -> str:
         return obj.location.path if obj.location else ""
+
+    @staticmethod
+    def resolve_grid_ref(obj) -> str | None:
+        return obj.location.grid_ref(obj.position) if obj.location else None
 
     @staticmethod
     def resolve_photo_count(obj) -> int:
@@ -176,6 +223,18 @@ class BoxSummary(Schema):
         return getattr(obj, "matched_items", [])
 
 
+class SlotRef(Schema):
+    type: Literal["location", "box"]
+    code: str
+    name: str
+
+
+def _refs(things) -> list[dict]:
+    return [
+        {"type": "box" if isinstance(t, Box) else "location", "code": t.code, "name": t.name} for t in things
+    ]
+
+
 class BoxDetail(Schema):
     code: str
     name: str
@@ -183,6 +242,9 @@ class BoxDetail(Schema):
     location_id: int | None
     location_path: str
     position: int | None
+    grid_ref: str | None = Field(description=GRID_REF_DESCRIPTION)
+    behind: list[SlotRef] = Field(description="What sits directly behind this box, e.g. the back drawer")
+    in_front: list[SlotRef] = Field(description="What sits directly in front of this box")
     url: str
     created_at: datetime
     updated_at: datetime
@@ -194,6 +256,18 @@ class BoxDetail(Schema):
     @staticmethod
     def resolve_location_path(obj) -> str:
         return obj.location.path if obj.location else ""
+
+    @staticmethod
+    def resolve_grid_ref(obj) -> str | None:
+        return obj.location.grid_ref(obj.position) if obj.location else None
+
+    @staticmethod
+    def resolve_behind(obj) -> list[dict]:
+        return _refs(things_behind(obj.location, obj.position))
+
+    @staticmethod
+    def resolve_in_front(obj) -> list[dict]:
+        return _refs(things_in_front(obj.location, obj.position))
 
 
 class BoxIn(Schema):
@@ -349,6 +423,7 @@ def _slots(location: Location) -> list[dict]:
             "code": obj.code,
             "name": obj.name,
             "position": obj.position,
+            "grid_ref": location.grid_ref(obj.position),
             "cover_photo_url": _cover_url(obj.photos.all()),
             "item_names": [i.name for i in items[:SLOT_ITEM_PREVIEW]],
             "item_count": len(items),
@@ -361,14 +436,34 @@ def _slots(location: Location) -> list[dict]:
     return slots
 
 
+def _cells(location: Location) -> list[dict]:
+    if not location.has_grid:
+        return []
+    behind: dict[int, list[str]] = {}
+    if location.behind is not None:
+        back = location.behind
+        for thing in sorted([*back.children.all(), *back.boxes.all()], key=lambda t: t.name.lower()):
+            if thing.position is not None:
+                behind.setdefault(thing.position, []).append(thing.name)
+    cells = []
+    for position in range(1, location.cell_count + 1):
+        target = same_cell(location, location.behind, position) if location.behind else None
+        cells.append(
+            {"position": position, "grid_ref": location.grid_ref(position), "behind": behind.get(target, [])}
+        )
+    return cells
+
+
 def _location_detail(location: Location) -> Location:
     location.slots = _slots(location)
+    location.cells = _cells(location)
+    location.behind_name = location.behind.name if location.behind else None
     return location
 
 
 def _location(code: str) -> Location:
     return get_object_or_404(
-        Location.objects.select_related("parent__parent__parent").prefetch_related("items", "photos"),
+        Location.objects.select_related("parent__parent__parent", "behind").prefetch_related("items", "photos"),
         code=code.upper(),
     )
 
@@ -385,6 +480,7 @@ def set_slot_positions(request, code: str, data: list[SlotPositionIn]):
     location = _location(code)
     with transaction.atomic():
         for slot in data:
+            _check_slot(location, slot.position)
             model, parent = (Location, "parent") if slot.type == "location" else (Box, "location")
             updated = model.objects.filter(code=slot.code.upper(), **{parent: location}).update(
                 position=slot.position
@@ -414,6 +510,8 @@ def search_locations(request, q: str, location_id: int | None = None):
             "name": l.name,
             "kind": l.kind,
             "path": l.path,
+            "position": l.position,
+            "grid_ref": l.parent.grid_ref(l.position) if l.parent else None,
             "cover_photo_url": _cover_url(l.photos.all()),
             "matched_items": [i.name for i in l.matching],
         }
@@ -421,6 +519,14 @@ def search_locations(request, q: str, location_id: int | None = None):
     ]
     results.sort(key=lambda r: (not r["matched_items"], r["path"].lower()))
     return results
+
+
+def _check_slot(parent: Location | None, position: int | None) -> None:
+    """A slot in a grid has to be one of its cells."""
+    if parent is not None and position is not None and parent.has_grid and position > parent.cell_count:
+        raise HttpError(
+            400, f"{parent.name} has a {parent.grid_columns} × {parent.grid_rows} grid, so no slot {position}"
+        )
 
 
 def _check_parent(location: Location | None, parent_id: int | None) -> None:
@@ -432,20 +538,45 @@ def _check_parent(location: Location | None, parent_id: int | None) -> None:
         raise HttpError(400, "A location cannot be moved inside itself")
 
 
+def _save_location(location: Location, data: LocationIn) -> Location:
+    """Create or update from the API, keeping slots in their cells when the grid changes."""
+    _check_parent(location if location.pk else None, data.parent_id)
+    if (data.grid_columns is None) != (data.grid_rows is None):
+        raise HttpError(400, "Give the grid both columns and rows, or neither")
+    parent = Location.objects.filter(pk=data.parent_id).first() if data.parent_id else None
+    _check_slot(parent, data.position)
+    fields = data.dict(exclude={"grid_columns", "grid_rows", "behind_id"})
+    for field, value in fields.items():
+        setattr(location, field, value)
+    behind = None
+    if data.behind_id is not None:
+        behind = Location.objects.filter(pk=data.behind_id).first()
+        if behind is None:
+            raise HttpError(400, "The location behind does not exist")
+    try:
+        location.check_behind(behind)
+        with transaction.atomic():
+            if location.pk:
+                location.set_grid(data.grid_columns, data.grid_rows)
+            else:
+                location.grid_columns, location.grid_rows = data.grid_columns, data.grid_rows
+            location.behind = behind
+            location.save()
+    except ValidationError as e:
+        raise HttpError(400, " ".join(e.messages))
+    return location
+
+
 @api.post("/locations", response=LocationOut, tags=["locations"])
 def create_location(request, data: LocationIn):
-    _check_parent(None, data.parent_id)
-    return Location.objects.create(**data.dict())
+    return _save_location(Location(), data)
 
 
 @api.put("/locations/{location_id}", response=LocationOut, tags=["locations"])
 def update_location(request, location_id: int, data: LocationIn):
-    location = get_object_or_404(Location, pk=location_id)
-    _check_parent(location, data.parent_id)
-    for field, value in data.dict().items():
-        setattr(location, field, value)
-    location.save()
-    return location
+    """Replace a location's settings. Changing the grid keeps everything in its row and column,
+    and is refused if that would leave something outside the grid."""
+    return _save_location(get_object_or_404(Location, pk=location_id), data)
 
 
 @api.delete("/locations/{location_id}", response={204: None}, tags=["locations"])
@@ -471,7 +602,9 @@ def delete_location(request, location_id: int):
 
 
 def _boxes():
-    return Box.objects.select_related("location__parent__parent__parent").prefetch_related("photos")
+    return Box.objects.select_related("location__parent__parent__parent", "location__behind").prefetch_related(
+        "photos"
+    )
 
 
 def _box(code: str) -> Box:
@@ -515,6 +648,7 @@ def create_box(request, data: BoxIn):
         raise HttpError(400, "Location does not exist")
     if data.position is not None and data.location_id is None:
         raise HttpError(400, NO_SLOT_WITHOUT_LOCATION)
+    _check_slot(Location.objects.filter(pk=data.location_id).first(), data.position)
     box = Box.objects.create(**data.dict())
     if box.location_id:
         MoveEvent.objects.create(
@@ -537,6 +671,7 @@ def update_box(request, code: str, data: BoxPatch):
             setattr(box, field, value)
     if box.position is not None and box.location_id is None:
         raise HttpError(400, NO_SLOT_WITHOUT_LOCATION)
+    _check_slot(box.location, box.position)
     box.save()
     return box
 

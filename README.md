@@ -33,14 +33,30 @@ After changing the API, regenerate the schema and the Angular client:
 
 Tests: `cd backend && DEBUG=1 uv run python manage.py test`
 
+## Slots, grids and depth
+
+Everything directly inside a location (child locations and boxes) can have a numbered slot,
+printed on its label so a drawer taken out goes back in the right place. A location can
+instead have a grid of up to 26 columns by 50 rows: slot numbers then run row by row
+from the top left, and are shown and printed as the cell, column letter then row number
+(slot 7 in a 5-wide grid is "B2"). Resizing a grid keeps everything in its cell, and is
+refused if something would end up outside it; removing the grid keeps the numbers.
+
+A unit two drawers deep is one location holding two, e.g. "Front" and "Back", each with its
+own grid. Set Front's "behind" to Back (they must share a parent) and each front drawer's
+label names what is in the same cell at the back.
+
 ## Label templates
 
 Templates are rows in the database, edited in Django admin under **Label templates**.
 Each has a page size, a label size, and an HTML/CSS body rendered once per label with
 `name`, `description`, `code`, `location`, `url` and `qr` available, plus the thing's slot in
-its parent: `position` (a number, empty when it has no slot), `position_in` (where that
+its parent: `position` (the slot as shown: a number, or the grid cell such as "B3" when the
+parent has a grid; empty when it has no slot or is not placed in the grid), `position_in` (where that
 slot is: the parent's name, with the grandparent's in front when the parent is a part of a
-unit or room, e.g. "Tool unit › Back") and `position_text` (e.g. "Slot 3 in Tool unit"). Boxes and locations share the same
+unit or room, e.g. "Tool unit › Back"), `position_text` (e.g. "Slot 3 in Tool unit" or
+"Slot B3 in Tool unit › Back") and `behind` (the names of whatever sits directly behind it,
+joined with ", ", e.g. the back drawer behind a front one; empty when nothing is). Boxes and locations share the same
 templates. Labels smaller than the page are tiled onto it for cutting.
 To support a new stock, add a template with that stock's page size.
 

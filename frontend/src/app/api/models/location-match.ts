@@ -5,8 +5,14 @@ import { Kind } from '../models/kind';
 export interface LocationMatch {
   code: string;
   cover_photo_url: (string | null);
+
+  /**
+   * The slot as a grid cell, e.g. "B2", when the parent has a grid and it is placed
+   */
+  grid_ref: (string | null);
   kind: Kind;
   matched_items: Array<string>;
   name: string;
   path: string;
+  position: (number | null);
 }

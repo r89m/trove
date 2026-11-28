@@ -5,6 +5,11 @@ export interface BoxSummary {
   code: string;
   cover_photo_url: (string | null);
   description: string;
+
+  /**
+   * The slot as a grid cell, e.g. "B2", when the parent has a grid and it is placed
+   */
+  grid_ref: (string | null);
   last_verified_at: (string | null);
   location_id: (number | null);
   location_path: string;

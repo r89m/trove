@@ -3,13 +3,14 @@ import tempfile
 from io import BytesIO
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.test import Client, TestCase, override_settings
 from PIL import Image
 
 from .labels import box_label, location_label, render_label_html
 from .management.commands.seed_label_templates import TEMPLATES
-from .models import Box, Item, LabelTemplate, Location, Photo, ShareLink
+from .models import Box, Item, LabelTemplate, Location, Photo, ShareLink, grid_cell, grid_ref, things_behind
 
 
 def post(client, url, data=None):
@@ -304,13 +305,13 @@ class LabelTests(TestCase):
         unit = Location.objects.create(name="Tool unit", kind="unit")
         drawer = Location.objects.create(name="Drawer", kind="drawer", parent=unit, position=2)
         slotted = box_label(Box.objects.create(name="Fuses", location=unit, position=3))
-        self.assertEqual((slotted.position, slotted.position_in), (3, "Tool unit"))
+        self.assertEqual((slotted.position, slotted.position_in), ("3", "Tool unit"))
         self.assertEqual(slotted.position_text, "Slot 3 in Tool unit")
         self.assertEqual(location_label(drawer).position_text, "Slot 2 in Tool unit")
         # In a unit with two depths, "Back 3" alone would be ambiguous once the drawer is out.
         back = Location.objects.create(name="Back", parent=unit, kind="other", position=2)
         deep = box_label(Box.objects.create(name="Screws", location=back, position=3))
-        self.assertEqual((deep.position, deep.position_in), (3, "Tool unit › Back"))
+        self.assertEqual((deep.position, deep.position_in), ("3", "Tool unit › Back"))
         self.assertEqual(location_label(back).position_in, "Tool unit")
         loose = box_label(Box.objects.create(name="Loose", location=unit))
         self.assertEqual((loose.position, loose.position_text), (None, ""))
@@ -329,3 +330,266 @@ class LabelTests(TestCase):
     def test_codes_never_contain_vowels(self):
         codes = "".join(Box.objects.create(name="b").code for _ in range(200))
         self.assertFalse(set(codes) & set("AEIOUY01L"))
+
+
+def put(client, url, data):
+    return client.put(url, json.dumps(data), content_type="application/json")
+
+
+def builtin(slug: str) -> LabelTemplate:
+    for s, name, pw, ph, lw, lh, html, css in TEMPLATES:
+        if s == slug:
+            return LabelTemplate(
+                slug=s, name=name, page_width_mm=pw, page_height_mm=ph,
+                label_width_mm=lw, label_height_mm=lh, html=html, css=css,
+            )
+    raise KeyError(slug)
+
+
+class GridTests(TestCase):
+    """A drawer unit laid out as a grid of cells, with removable drawers (boxes) in them."""
+
+    def setUp(self):
+        self.client = Client()
+        get_user_model().objects.create_user("sam", password="correct horse battery")
+        self.client.login(username="sam", password="correct horse battery")
+        self.unit = Location.objects.create(name="Tool unit", kind="unit")
+        self.front = Location.objects.create(
+            name="Front", kind="other", parent=self.unit, position=1, grid_columns=5, grid_rows=5
+        )
+
+    def location_body(self, location, **changes):
+        body = {
+            "name": location.name, "kind": location.kind, "parent_id": location.parent_id,
+            "position": location.position, "grid_columns": location.grid_columns,
+            "grid_rows": location.grid_rows, "behind_id": location.behind_id,
+        }
+        return {**body, **changes}
+
+    def test_positions_map_row_by_row_to_lettered_columns(self):
+        self.assertEqual(grid_cell(1, 5, 5), (0, 0))
+        self.assertEqual(grid_cell(7, 5, 5), (1, 1))
+        self.assertEqual(grid_ref(7, 5, 5), "B2")
+        self.assertEqual(grid_ref(5, 5, 5), "E1")
+        self.assertEqual(grid_ref(25, 5, 5), "E5")
+        self.assertEqual(grid_ref(1300, 26, 50), "Z50")
+        for not_placed in (None, 0, 26):
+            self.assertIsNone(grid_ref(not_placed, 5, 5))
+        self.assertEqual(self.front.slot_name(7), "B2")
+        self.assertEqual(self.unit.slot_name(7), "7")
+        self.assertIsNone(self.unit.grid_ref(7))
+
+    def test_grid_needs_both_sizes_and_stays_in_bounds(self):
+        for columns, rows in ((5, None), (None, 5), (0, 5), (27, 5), (5, 51)):
+            with self.subTest(columns=columns, rows=rows):
+                r = post(self.client, "/api/locations", {"name": "X", "grid_columns": columns, "grid_rows": rows})
+                self.assertIn(r.status_code, (400, 422))
+                with self.assertRaises(IntegrityError), transaction.atomic():
+                    Location.objects.create(name="X", grid_columns=columns, grid_rows=rows)
+        with self.assertRaises(ValidationError):
+            Location(name="X", grid_columns=5).full_clean()
+        r = post(self.client, "/api/locations", {"name": "Wide", "grid_columns": 26, "grid_rows": 50})
+        self.assertEqual((r.status_code, r.json()["grid_columns"], r.json()["grid_rows"]), (200, 26, 50))
+
+    def test_api_exposes_grid_refs(self):
+        box = Box.objects.create(name="Fuses", location=self.front, position=7)
+        Box.objects.create(name="Loose", location=self.front)
+        Location.objects.create(name="Fixed", kind="drawer", parent=self.front, position=25)
+        detail = self.client.get(f"/api/locations/code/{self.front.code}").json()
+        self.assertEqual((detail["grid_columns"], detail["grid_rows"]), (5, 5))
+        self.assertEqual(
+            [(s["name"], s["grid_ref"]) for s in detail["slots"]], [("Fuses", "B2"), ("Fixed", "E5"), ("Loose", None)]
+        )
+        self.assertEqual(len(detail["cells"]), 25)
+        self.assertEqual([c["grid_ref"] for c in detail["cells"][:7]], ["A1", "B1", "C1", "D1", "E1", "A2", "B2"])
+        self.assertEqual(detail["cells"][6]["position"], 7)
+        self.assertEqual(self.client.get(f"/api/boxes/{box.code}").json()["grid_ref"], "B2")
+        self.assertEqual(self.client.get("/api/boxes?q=fuses").json()[0]["grid_ref"], "B2")
+        found = self.client.get("/api/locations/search?q=fixed").json()[0]
+        self.assertEqual((found["position"], found["grid_ref"]), (25, "E5"))
+        listed = {l["name"]: l for l in self.client.get("/api/locations").json()}
+        self.assertEqual(listed["Fixed"]["grid_ref"], "E5")
+        self.assertIsNone(listed["Front"]["grid_ref"])  # the unit itself has no grid
+        self.assertEqual(self.client.get(f"/api/locations/code/{self.unit.code}").json()["cells"], [])
+
+    def test_slots_in_a_grid_must_be_cells(self):
+        box = Box.objects.create(name="Fuses", location=self.front)
+        self.assertEqual(patch(self.client, f"/api/boxes/{box.code}", {"position": 26}).status_code, 400)
+        self.assertEqual(patch(self.client, f"/api/boxes/{box.code}", {"position": 25}).status_code, 200)
+        r = post(self.client, f"/api/locations/code/{self.front.code}/positions", [{"type": "box", "code": box.code, "position": 30}])
+        self.assertEqual(r.status_code, 400)
+        r = post(self.client, "/api/boxes", {"name": "x", "location_id": self.front.id, "position": 26})
+        self.assertEqual(r.status_code, 400)
+
+    def test_changing_columns_keeps_each_slot_in_its_row_and_column(self):
+        b2 = Box.objects.create(name="B2", location=self.front, position=7)
+        e5 = Box.objects.create(name="E5", location=self.front, position=25)
+        shelf = Location.objects.create(name="C1", parent=self.front, position=3)
+        loose = Box.objects.create(name="Loose", location=self.front)
+        r = put(self.client, f"/api/locations/{self.front.id}", self.location_body(self.front, grid_columns=6, grid_rows=6))
+        self.assertEqual(r.status_code, 200, r.content)
+        refs = {s["name"]: (s["position"], s["grid_ref"]) for s in self.client.get(f"/api/locations/code/{self.front.code}").json()["slots"]}
+        self.assertEqual(refs, {"B2": (8, "B2"), "E5": (29, "E5"), "C1": (3, "C1"), "Loose": (None, None)})
+        for obj in (b2, e5, shelf, loose):
+            obj.refresh_from_db()
+        self.assertEqual((b2.position, e5.position, shelf.position, loose.position), (8, 29, 3, None))
+
+    def test_resize_that_would_drop_an_occupied_cell_is_refused(self):
+        Box.objects.create(name="Fuses", location=self.front, position=25)  # E5
+        Box.objects.create(name="Glue", location=self.front, position=7)  # B2
+        self.front.refresh_from_db()
+        for columns, rows in ((4, 5), (5, 4)):
+            with self.subTest(columns=columns, rows=rows):
+                r = put(self.client, f"/api/locations/{self.front.id}", self.location_body(self.front, grid_columns=columns, grid_rows=rows))
+                self.assertEqual(r.status_code, 400)
+                self.assertIn("Fuses (E5)", r.json()["detail"])
+                self.assertNotIn("Glue", r.json()["detail"])
+        self.front.refresh_from_db()
+        self.assertEqual((self.front.grid_columns, self.front.grid_rows), (5, 5))
+        self.assertEqual(Box.objects.get(name="Fuses").position, 25)
+
+    def test_removing_and_enabling_a_grid_leaves_positions(self):
+        box = Box.objects.create(name="Fuses", location=self.front, position=7)
+        r = put(self.client, f"/api/locations/{self.front.id}", self.location_body(self.front, grid_columns=None, grid_rows=None))
+        self.assertEqual(r.status_code, 200, r.content)
+        box.refresh_from_db()
+        self.assertEqual(box.position, 7)
+        self.front.refresh_from_db()
+        # A plain list 1..N is simply laid out row by row.
+        r = put(self.client, f"/api/locations/{self.front.id}", self.location_body(self.front, grid_columns=3, grid_rows=3))
+        self.assertEqual(r.status_code, 200, r.content)
+        box.refresh_from_db()
+        self.assertEqual((box.position, self.client.get(f"/api/boxes/{box.code}").json()["grid_ref"]), (7, "A3"))
+        self.front.refresh_from_db()
+        r = put(self.client, f"/api/locations/{self.front.id}", self.location_body(self.front, grid_columns=2, grid_rows=2))
+        self.assertEqual(r.status_code, 400)
+
+    def test_shared_cells_are_allowed(self):
+        Box.objects.create(name="One", location=self.front, position=7)
+        Box.objects.create(name="Two", location=self.front, position=7)
+        slots = self.client.get(f"/api/locations/code/{self.front.code}").json()["slots"]
+        self.assertEqual([s["grid_ref"] for s in slots], ["B2", "B2"])
+
+    def test_admin_resize_remaps_and_refuses(self):
+        get_user_model().objects.create_superuser("admin", password="correct horse battery")
+        admin = Client()
+        admin.login(username="admin", password="correct horse battery")
+        box = Box.objects.create(name="Fuses", location=self.front, position=7)
+        url = f"/admin/inventory/location/{self.front.id}/change/"
+        form = {
+            "name": "Front", "kind": "other", "parent": self.unit.id, "position": 1, "grid_columns": 6, "grid_rows": 5,
+            "behind": "", "items-TOTAL_FORMS": 0, "items-INITIAL_FORMS": 0, "photos-TOTAL_FORMS": 0, "photos-INITIAL_FORMS": 0,
+        }
+        self.assertEqual(admin.post(url, form).status_code, 302)
+        box.refresh_from_db()
+        self.assertEqual(box.position, 8)
+        r = admin.post(url, {**form, "grid_columns": 1})
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Fuses (B2)")
+        r = admin.post(url, {**form, "grid_rows": ""})
+        self.assertContains(r, "both columns and rows")
+
+
+@override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+class BehindTests(TestCase):
+    """A unit two drawers deep: each front drawer's label names the one behind it."""
+
+    def setUp(self):
+        self.client = Client()
+        get_user_model().objects.create_user("sam", password="correct horse battery")
+        self.client.login(username="sam", password="correct horse battery")
+        self.unit = Location.objects.create(name="Tool unit", kind="unit")
+        self.back = Location.objects.create(name="Back", kind="other", parent=self.unit, position=2, grid_columns=5, grid_rows=5)
+        self.front = Location.objects.create(
+            name="Front", kind="other", parent=self.unit, position=1, grid_columns=5, grid_rows=5, behind=self.back
+        )
+
+    def body(self, location, **changes):
+        return {
+            "name": location.name, "kind": location.kind, "parent_id": location.parent_id, "position": location.position,
+            "grid_columns": location.grid_columns, "grid_rows": location.grid_rows, "behind_id": location.behind_id,
+            **changes,
+        }
+
+    def test_behind_must_be_another_sibling_without_a_cycle(self):
+        url = f"/api/locations/{self.back.id}"
+        r = put(self.client, url, self.body(self.back, behind_id=self.back.id))
+        self.assertEqual(r.status_code, 400)
+        r = put(self.client, url, self.body(self.back, behind_id=self.front.id))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("already in front", r.json()["detail"])
+        elsewhere = Location.objects.create(name="Shed")
+        r = put(self.client, f"/api/locations/{self.front.id}", self.body(self.front, behind_id=elsewhere.id))
+        self.assertEqual(r.status_code, 400)
+        r = post(self.client, "/api/locations", {"name": "Middle", "parent_id": self.unit.id, "behind_id": self.back.id})
+        self.assertEqual((r.status_code, r.json()["behind_id"]), (200, self.back.id))
+        r = put(self.client, url, self.body(self.back, behind_id=None))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.client.get(f"/api/locations/code/{self.front.code}").json()["behind_name"], "Back")
+
+    def test_things_behind_match_by_row_and_column(self):
+        front = Box.objects.create(name="Screws", location=self.front, position=7)  # B2
+        Box.objects.create(name="Wall plugs", location=self.back, position=7)
+        Box.objects.create(name="Anchors", location=self.back, position=7)
+        Box.objects.create(name="Elsewhere", location=self.back, position=8)
+        self.assertEqual([t.name for t in things_behind(self.front, 7)], ["Anchors", "Wall plugs"])
+        self.assertEqual(things_behind(self.front, None), [])
+        self.assertEqual(things_behind(self.back, 7), [])
+        # A back grid one column wider still lines up cell by cell: B2 is now position 8.
+        self.back.grid_columns = 6
+        self.back.save()
+        self.assertEqual([t.name for t in things_behind(self.front, 7)], ["Elsewhere"])
+        detail = self.client.get(f"/api/boxes/{front.code}").json()
+        self.assertEqual([b["name"] for b in detail["behind"]], ["Elsewhere"])
+        elsewhere = Box.objects.get(name="Elsewhere")
+        self.assertEqual([b["name"] for b in self.client.get(f"/api/boxes/{elsewhere.code}").json()["in_front"]], ["Screws"])
+        cells = self.client.get(f"/api/locations/code/{self.front.code}").json()["cells"]
+        self.assertEqual(cells[6]["behind"], ["Elsewhere"])
+
+    def test_things_behind_without_grids_match_the_number(self):
+        plain = Location.objects.create(name="Desk", kind="unit")
+        back = Location.objects.create(name="Back row", parent=plain)
+        front = Location.objects.create(name="Front row", parent=plain, behind=back)
+        Box.objects.create(name="Pens", location=back, position=3)
+        self.assertEqual([t.name for t in things_behind(front, 3)], ["Pens"])
+        self.assertEqual(things_behind(front, 2), [])
+
+    def test_label_names_what_is_behind(self):
+        front = Box.objects.create(name="Screws", location=self.front, position=7)
+        lonely = Box.objects.create(name="Fuses", location=self.front, position=25)
+        back = Box.objects.create(name="Wall plugs", location=self.back, position=7)
+        Box.objects.create(name="Anchors", location=self.back, position=7)
+        self.assertEqual(box_label(front).behind, "Anchors, Wall plugs")
+        self.assertEqual(box_label(lonely).behind, "")
+        self.assertEqual(box_label(back).behind, "")
+        for slug, *_ in TEMPLATES:
+            with self.subTest(template=slug):
+                template = builtin(slug)
+                self.assertIn("Anchors, Wall plugs", render_label_html(template, [box_label(front)]))
+                self.assertNotIn('class="behind"', render_label_html(template, [box_label(lonely)]))
+                self.assertNotIn('class="behind"', render_label_html(template, [box_label(back)]))
+
+    def test_deleting_the_location_behind_clears_the_link(self):
+        self.assertEqual(self.client.delete(f"/api/locations/{self.back.id}").status_code, 204)
+        self.front.refresh_from_db()
+        self.assertIsNone(self.front.behind)
+
+
+class GridLabelTests(TestCase):
+    def test_labels_print_the_cell_in_a_grid_and_the_number_otherwise(self):
+        unit = Location.objects.create(name="Tool unit", kind="unit")
+        back = Location.objects.create(name="Back", kind="other", parent=unit, grid_columns=5, grid_rows=5)
+        gridded = box_label(Box.objects.create(name="Screws", location=back, position=13))
+        self.assertEqual((gridded.position, gridded.position_text), ("C3", "Slot C3 in Tool unit › Back"))
+        plain = box_label(Box.objects.create(name="Fuses", location=unit, position=13))
+        self.assertEqual((plain.position, plain.position_text), ("13", "Slot 13 in Tool unit"))
+        unplaced = box_label(Box.objects.create(name="Loose", location=back))
+        self.assertEqual((unplaced.position, unplaced.position_text), (None, ""))
+        drawer = Location.objects.create(name="Drawer", parent=back, position=25)
+        self.assertEqual(location_label(drawer).position_text, "Slot E5 in Tool unit › Back")
+        for slug, *_ in TEMPLATES:
+            with self.subTest(template=slug):
+                template = builtin(slug)
+                self.assertIn('class="n">C3<', render_label_html(template, [gridded]).replace(' long"', '"'))
+                self.assertIn('class="n">13<', render_label_html(template, [plain]).replace("n long", "n"))
+                self.assertNotRegex(render_label_html(template, [unplaced]), r'class="n( long)?"')

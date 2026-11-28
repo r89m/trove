@@ -1,17 +1,19 @@
 import { Component, computed, effect, inject, input, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api } from '../api/api';
-import { getLocation, listBoxes, listLocations, setSlotPositions } from '../api/functions';
+import { getLocation, listBoxes, listLocations, setSlotPositions, updateLocation } from '../api/functions';
 import { BoxSummary, LocationDetail, LocationOut, SlotOut } from '../api/models';
 import { BoxCard } from '../components/box-card';
 import { ContentsCard } from '../components/contents-card';
 import { LabelPrint } from '../components/label-print';
 import { PhotosCard } from '../components/photos-card';
+import { Placement, SlotGrid } from '../components/slot-grid';
 import { errorText } from '../session';
 
 /** Everything in one location, reached by its permanent link. */
 @Component({
-  imports: [RouterLink, BoxCard, ContentsCard, LabelPrint, PhotosCard],
+  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, PhotosCard, SlotGrid],
   template: `
     @if (error()) {
       <p class="error">{{ error() }}</p>
@@ -21,12 +23,19 @@ import { errorText } from '../session';
       <p class="muted">
         @if (parent(); as p) {
           Inside <a [routerLink]="['/location', p.code]">{{ p.path }}</a>
-          @if (l.position !== null) { (slot {{ l.position }}) } ·
+          @if (l.position !== null) { (slot {{ l.grid_ref ?? l.position }}) } ·
         }
         {{ l.kind }}
       </p>
 
-      @if (l.slots.length) {
+      @if (l.slots.length && l.grid_columns) {
+        <div class="card">
+          <h2>Inside here, by cell</h2>
+          <app-slot-grid [location]="l" (place)="place($event)" />
+          <h2 class="print">Print labels for everything here</h2>
+          <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" />
+        </div>
+      } @else if (l.slots.length) {
         <div class="card">
           <h2>Inside here, in order</h2>
           <p class="muted">Number each drawer, shelf or box by where it sits, e.g. 1 at the top. The number is printed on its label.</p>
@@ -64,6 +73,34 @@ import { errorText } from '../session';
         </div>
       }
 
+      <form class="card stack" (ngSubmit)="saveLayout(l)">
+        <h2>Layout</h2>
+        <p class="muted">
+          Give a drawer unit a grid to lay out what is inside by column (A, B, C… from the left) and row
+          (1, 2, 3… from the top). Leave it empty for a numbered list.
+        </p>
+        <div class="row">
+          <label class="size">Columns <input name="columns" type="number" min="1" max="26" inputmode="numeric" placeholder="–" [(ngModel)]="columns" /></label>
+          <span class="muted">×</span>
+          <label class="size">Rows <input name="rows" type="number" min="1" max="50" inputmode="numeric" placeholder="–" [(ngModel)]="rows" /></label>
+        </div>
+        @if (siblings().length) {
+          <label class="stack">
+            <span class="muted">Directly behind this, e.g. the back row of a unit two drawers deep. Front labels name what is behind them.</span>
+            <select name="behind" [(ngModel)]="behindId">
+              <option [ngValue]="null">Nothing behind</option>
+              @for (s of siblings(); track s.id) {
+                <option [ngValue]="s.id">{{ s.name }}</option>
+              }
+            </select>
+          </label>
+        }
+        @if (layoutError()) {
+          <p class="error">{{ layoutError() }}</p>
+        }
+        <div><button [disabled]="!layoutChanged(l)">Save layout</button></div>
+      </form>
+
       <app-photos-card [owner]="owner()" [photos]="l.photos" (changed)="reload()" />
       <app-contents-card [owner]="owner()" [items]="l.items" (changed)="reload()" />
 
@@ -89,6 +126,8 @@ import { errorText } from '../session';
     .info { min-width: 0; overflow-wrap: anywhere; }
     .kind { margin-left: 6px; }
     h2.print { margin-top: 14px; }
+    .size { display: flex; gap: 6px; align-items: center; }
+    .size input { width: 4.5em; }
   `,
 })
 export class LocationPage {
@@ -98,7 +137,15 @@ export class LocationPage {
   protected boxes = signal<BoxSummary[]>([]);
   protected all = signal<LocationOut[]>([]);
   protected error = signal('');
+  protected layoutError = signal('');
   protected parent = computed(() => this.all().find((l) => l.id === this.location()?.parent_id));
+  protected siblings = computed(() =>
+    this.all().filter((l) => l.parent_id === this.location()?.parent_id && l.id !== this.location()?.id),
+  );
+  // The layout form; reset from the location whenever it loads.
+  protected columns: number | null = null;
+  protected rows: number | null = null;
+  protected behindId: number | null = null;
   protected owner = computed(() => ({ type: 'location' as const, code: this.code() }));
   // Boxes directly here are already in the slot list above.
   protected deeperBoxes = computed(() => this.boxes().filter((b) => b.location_id !== this.location()?.id));
@@ -110,7 +157,7 @@ export class LocationPage {
       try {
         const location = await this.api.invoke(getLocation, { code });
         const boxes = await this.api.invoke(listBoxes, { location_id: location.id });
-        this.location.set(location);
+        this.show(location);
         this.boxes.set(boxes);
         this.error.set('');
       } catch (e) {
@@ -136,8 +183,41 @@ export class LocationPage {
     return (this.location()?.slots ?? []).filter((s) => s.type === type).map((s) => s.code);
   }
 
+  private show(location: LocationDetail) {
+    this.location.set(location);
+    this.columns = location.grid_columns;
+    this.rows = location.grid_rows;
+    this.behindId = location.behind_id;
+  }
+
   reload() {
-    return this.run(async () => this.location.set(await this.api.invoke(getLocation, { code: this.code() })));
+    return this.run(async () => this.show(await this.api.invoke(getLocation, { code: this.code() })));
+  }
+
+  protected layoutChanged(l: LocationDetail) {
+    return this.columns !== l.grid_columns || this.rows !== l.grid_rows || this.behindId !== l.behind_id;
+  }
+
+  async saveLayout(l: LocationDetail) {
+    const body = {
+      name: l.name, kind: l.kind, parent_id: l.parent_id, position: l.position,
+      grid_columns: this.columns, grid_rows: this.rows, behind_id: this.behindId,
+    };
+    try {
+      await this.api.invoke(updateLocation, { location_id: l.id, body });
+      this.layoutError.set('');
+    } catch (e) {
+      // Shown by the form, since a refused resize says what is in the way.
+      this.layoutError.set(errorText(e));
+    }
+    await this.reload();
+  }
+
+  place({ slot, position }: Placement) {
+    this.run(async () => {
+      const body = [{ type: slot.type, code: slot.code, position }];
+      this.location.set(await this.api.invoke(setSlotPositions, { code: this.code(), body }));
+    });
   }
 
   setPosition(slot: SlotOut, event: Event) {

@@ -1,6 +1,8 @@
 import secrets
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 # Codes are printed on labels and sometimes typed by hand, so:
@@ -20,6 +22,33 @@ def new_share_token() -> str:
 
 # Siblings are listed in physical order: numbered slots first, the rest by name.
 BY_POSITION = [models.F("position").asc(nulls_last=True), "name"]
+
+
+# Columns are lettered on labels and in the app, so there are at most as many as letters.
+MAX_GRID_COLUMNS = 26
+MAX_GRID_ROWS = 50
+
+
+def grid_cell(position: int | None, columns: int, rows: int) -> tuple[int, int] | None:
+    """(row, column), counted from 0, of a slot position laid out row by row; None when not placed."""
+    if position is None or not 1 <= position <= columns * rows:
+        return None
+    return divmod(position - 1, columns)
+
+
+def grid_position(row: int, column: int, columns: int, rows: int) -> int | None:
+    if not (0 <= row < rows and 0 <= column < columns):
+        return None
+    return row * columns + column + 1
+
+
+def grid_ref(position: int | None, columns: int, rows: int) -> str | None:
+    """"B2" for position 7 in a 5-wide grid: column letter from the left, row number from the top."""
+    cell = grid_cell(position, columns, rows)
+    if cell is None:
+        return None
+    row, column = cell
+    return f"{chr(ord('A') + column)}{row + 1}"
 
 
 class Location(models.Model):
@@ -44,12 +73,119 @@ class Location(models.Model):
     )
     # Physical order among its siblings (drawer 1, 2, 3 from the top), printed on its label.
     position = models.PositiveIntegerField(null=True, blank=True)
+    # Optional layout of what is inside: slot positions run row by row across the grid.
+    grid_columns = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(MAX_GRID_COLUMNS)]
+    )
+    grid_rows = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(MAX_GRID_ROWS)]
+    )
+    # The location directly behind this one in a unit with depth, e.g. Front.behind = Back, so a
+    # front drawer's label can name the drawer behind it.
+    behind = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="in_front"
+    )
 
     class Meta:
         ordering = BY_POSITION
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(grid_columns__isnull=True, grid_rows__isnull=True)
+                | models.Q(
+                    grid_columns__isnull=False,
+                    grid_rows__isnull=False,
+                    grid_columns__gte=1,
+                    grid_columns__lte=MAX_GRID_COLUMNS,
+                    grid_rows__gte=1,
+                    grid_rows__lte=MAX_GRID_ROWS,
+                ),
+                name="location_grid_both_or_neither",
+            )
+        ]
 
     def __str__(self) -> str:
         return self.path
+
+    def clean(self):
+        if (self.grid_columns is None) != (self.grid_rows is None):
+            raise ValidationError("Give a grid both columns and rows, or neither")
+        if self.behind_id is not None:
+            self.check_behind(self.behind)
+
+    @property
+    def has_grid(self) -> bool:
+        return self.grid_columns is not None and self.grid_rows is not None
+
+    @property
+    def cell_count(self) -> int | None:
+        return self.grid_columns * self.grid_rows if self.has_grid else None
+
+    def grid_ref(self, position: int | None) -> str | None:
+        """The cell a slot here is in ("B2"), or None without a grid or when it is not placed."""
+        return grid_ref(position, self.grid_columns, self.grid_rows) if self.has_grid else None
+
+    def slot_name(self, position: int | None) -> str | None:
+        """How a slot here is shown and printed: its cell in a grid, otherwise its number."""
+        if self.has_grid:
+            return self.grid_ref(position)
+        return None if position is None else str(position)
+
+    def slots_at(self, position: int) -> list["Box | Location"]:
+        """Everything directly inside here at one position, by name."""
+        found = list(self.children.filter(position=position)) + list(self.boxes.filter(position=position))
+        return sorted(found, key=lambda o: o.name.lower())
+
+    def check_behind(self, behind: "Location | None") -> None:
+        if behind is None:
+            return
+        if self.pk is not None and behind.pk == self.pk:
+            raise ValidationError("A location cannot be behind itself")
+        if behind.parent_id != self.parent_id:
+            raise ValidationError("The location behind must be in the same place as this one")
+        node, seen = behind, set()
+        while node is not None and node.pk not in seen:
+            if self.pk is not None and node.pk == self.pk:
+                raise ValidationError(f"{behind.name} is already in front of {self.name}")
+            seen.add(node.pk)
+            node = node.behind
+
+    def grid_moves(self, columns: int | None, rows: int | None) -> list[tuple["Box | Location", int]]:
+        """The slot positions that change when this grid becomes columns × rows.
+
+        Placed slots keep their row and column. Raises ValidationError, changing nothing, if an
+        occupied cell would fall outside the new grid. Without a new grid nothing moves.
+        """
+        if (columns is None) != (rows is None):
+            raise ValidationError("Give a grid both columns and rows, or neither")
+        if columns is None:
+            return []
+        slots = [s for s in [*self.children.all(), *self.boxes.all()] if s.position is not None]
+        moves, outside = [], []
+        for slot in slots:
+            if self.has_grid:
+                cell = grid_cell(slot.position, self.grid_columns, self.grid_rows)
+                if cell is None:
+                    continue  # already not placed; left as it is
+                new = grid_position(*cell, columns, rows)
+            else:
+                # A plain numbered list is simply laid out row by row.
+                new = slot.position if slot.position <= columns * rows else None
+            if new is None:
+                outside.append(f"{slot.name} ({self.slot_name(slot.position)})")
+            elif new != slot.position:
+                moves.append((slot, new))
+        if outside:
+            raise ValidationError(
+                f"A {columns} × {rows} grid would leave {', '.join(sorted(outside))} outside it. "
+                "Move or un-place them first."
+            )
+        return moves
+
+    def set_grid(self, columns: int | None, rows: int | None) -> None:
+        """Change the grid, moving slot positions so everything stays in its cell. Saves the slots, not this."""
+        for slot, position in self.grid_moves(columns, rows):
+            type(slot).objects.filter(pk=slot.pk).update(position=position)
+        self.grid_columns, self.grid_rows = columns, rows
 
     @property
     def path(self) -> str:
@@ -72,6 +208,43 @@ class Location(models.Model):
             )
             ids.extend(frontier)
         return ids
+
+
+def same_cell(source: Location, target: Location, position: int | None) -> int | None:
+    """The position in `target` that matches a slot position in `source`.
+
+    With grids on both it is the same row and column; otherwise the same number. None when the
+    slot is not placed or the cell does not exist in the target.
+    """
+    if position is None:
+        return None
+    if source.has_grid:
+        cell = grid_cell(position, source.grid_columns, source.grid_rows)
+        if cell is None:
+            return None
+        if target.has_grid:
+            return grid_position(*cell, target.grid_columns, target.grid_rows)
+    return position
+
+
+def things_behind(location: Location | None, position: int | None) -> list["Box | Location"]:
+    """What sits behind the slot at `position` in `location`, by name."""
+    if location is None or location.behind is None:
+        return []
+    target = same_cell(location, location.behind, position)
+    return [] if target is None else location.behind.slots_at(target)
+
+
+def things_in_front(location: Location | None, position: int | None) -> list["Box | Location"]:
+    """The reverse of things_behind: what sits in front of the slot at `position` in `location`."""
+    if location is None:
+        return []
+    found = []
+    for front in location.in_front.all():
+        target = same_cell(location, front, position)
+        if target is not None:
+            found += front.slots_at(target)
+    return found
 
 
 class Box(models.Model):
@@ -186,10 +359,12 @@ class LabelTemplate(models.Model):
 
     `html` is a Django template rendered once per label with: name, description, code,
     location (where the thing is), url, qr (an image URL), and the thing's slot in its parent:
-    position (a number, or None when it has no slot), position_in (where the slot is: the
-    parent's name, plus the grandparent's when the parent is part of a unit or room, e.g.
-    "Tool unit › Back") and position_text (e.g. "Slot 3 in Tool unit", or "" when there is no slot). Boxes and
-    locations both use it.
+    position (the slot as shown: a number, or the grid cell such as "B3" when the parent has a
+    grid; None when it has no slot), position_in (where the slot is: the parent's name, plus the
+    grandparent's when the parent is part of a unit or room, e.g. "Tool unit › Back") and
+    position_text (e.g. "Slot 3 in Tool unit" or "Slot B3 in Tool unit", or "" when there is no
+    slot), and behind (the names of what sits directly behind it, e.g. the back drawer behind a
+    front one, joined with ", "; "" when nothing is). Boxes and locations both use it.
     A page holds as many labels as fit, so small labels tile onto a larger sheet for cutting.
     """
 

@@ -357,6 +357,7 @@
             }
           }
         },
+        "description": "Replace a location's settings. Changing the grid keeps everything in its row and column,\nand is refused if that would leave something outside the grid.",
         "tags": [
           "locations"
         ],
@@ -1213,6 +1214,52 @@
             ],
             "title": "Position"
           },
+          "grid_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The slot as a grid cell, e.g. \"B2\", when the parent has a grid and it is placed",
+            "title": "Grid Ref"
+          },
+          "grid_columns": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Columns"
+          },
+          "grid_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Rows"
+          },
+          "behind_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The location directly behind this one",
+            "title": "Behind Id"
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -1230,6 +1277,10 @@
           "kind",
           "parent_id",
           "position",
+          "grid_ref",
+          "grid_columns",
+          "grid_rows",
+          "behind_id",
           "path",
           "box_count"
         ],
@@ -1237,6 +1288,7 @@
         "type": "object"
       },
       "LocationIn": {
+        "description": "A grid needs both columns and rows; leave both out (or null) for a plain list.",
         "properties": {
           "name": {
             "title": "Name",
@@ -1272,12 +1324,77 @@
               }
             ],
             "title": "Position"
+          },
+          "grid_columns": {
+            "anyOf": [
+              {
+                "maximum": 26,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Columns"
+          },
+          "grid_rows": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Rows"
+          },
+          "behind_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Behind Id"
           }
         },
         "required": [
           "name"
         ],
         "title": "LocationIn",
+        "type": "object"
+      },
+      "CellOut": {
+        "description": "One cell of a location's grid.",
+        "properties": {
+          "position": {
+            "title": "Position",
+            "type": "integer"
+          },
+          "grid_ref": {
+            "title": "Grid Ref",
+            "type": "string"
+          },
+          "behind": {
+            "description": "Names of what is in the same cell of the location behind",
+            "items": {
+              "type": "string"
+            },
+            "title": "Behind",
+            "type": "array"
+          }
+        },
+        "required": [
+          "position",
+          "grid_ref",
+          "behind"
+        ],
+        "title": "CellOut",
         "type": "object"
       },
       "ItemOut": {
@@ -1351,6 +1468,52 @@
             ],
             "title": "Position"
           },
+          "grid_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The slot as a grid cell, e.g. \"B2\", when the parent has a grid and it is placed",
+            "title": "Grid Ref"
+          },
+          "grid_columns": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Columns"
+          },
+          "grid_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Rows"
+          },
+          "behind_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The location directly behind this one",
+            "title": "Behind Id"
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -1380,6 +1543,26 @@
             },
             "title": "Slots",
             "type": "array"
+          },
+          "cells": {
+            "description": "The grid's cells row by row, from A1; empty without a grid",
+            "items": {
+              "$ref": "#/components/schemas/CellOut"
+            },
+            "title": "Cells",
+            "type": "array"
+          },
+          "behind_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Name of the location directly behind this one",
+            "title": "Behind Name"
           }
         },
         "required": [
@@ -1390,11 +1573,17 @@
           "kind",
           "parent_id",
           "position",
+          "grid_ref",
+          "grid_columns",
+          "grid_rows",
+          "behind_id",
           "path",
           "box_count",
           "items",
           "photos",
-          "slots"
+          "slots",
+          "cells",
+          "behind_name"
         ],
         "title": "LocationDetail",
         "type": "object"
@@ -1468,6 +1657,18 @@
             ],
             "title": "Position"
           },
+          "grid_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The slot as a grid cell, e.g. \"B2\", when the parent has a grid and it is placed",
+            "title": "Grid Ref"
+          },
           "cover_photo_url": {
             "anyOf": [
               {
@@ -1509,6 +1710,7 @@
           "code",
           "name",
           "position",
+          "grid_ref",
           "cover_photo_url",
           "item_names",
           "item_count"
@@ -1567,6 +1769,29 @@
             "title": "Path",
             "type": "string"
           },
+          "position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position"
+          },
+          "grid_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The slot as a grid cell, e.g. \"B2\", when the parent has a grid and it is placed",
+            "title": "Grid Ref"
+          },
           "cover_photo_url": {
             "anyOf": [
               {
@@ -1591,6 +1816,8 @@
           "name",
           "kind",
           "path",
+          "position",
+          "grid_ref",
           "cover_photo_url",
           "matched_items"
         ],
@@ -1637,6 +1864,18 @@
             ],
             "title": "Position"
           },
+          "grid_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The slot as a grid cell, e.g. \"B2\", when the parent has a grid and it is placed",
+            "title": "Grid Ref"
+          },
           "photo_count": {
             "title": "Photo Count",
             "type": "integer"
@@ -1680,6 +1919,7 @@
           "location_id",
           "location_path",
           "position",
+          "grid_ref",
           "photo_count",
           "cover_photo_url",
           "last_verified_at"
@@ -1726,6 +1966,34 @@
               }
             ],
             "title": "Position"
+          },
+          "grid_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The slot as a grid cell, e.g. \"B2\", when the parent has a grid and it is placed",
+            "title": "Grid Ref"
+          },
+          "behind": {
+            "description": "What sits directly behind this box, e.g. the back drawer",
+            "items": {
+              "$ref": "#/components/schemas/SlotRef"
+            },
+            "title": "Behind",
+            "type": "array"
+          },
+          "in_front": {
+            "description": "What sits directly in front of this box",
+            "items": {
+              "$ref": "#/components/schemas/SlotRef"
+            },
+            "title": "In Front",
+            "type": "array"
           },
           "url": {
             "title": "Url",
@@ -1782,6 +2050,9 @@
           "location_id",
           "location_path",
           "position",
+          "grid_ref",
+          "behind",
+          "in_front",
           "url",
           "created_at",
           "updated_at",
@@ -1820,6 +2091,33 @@
           "moved_at"
         ],
         "title": "MoveOut",
+        "type": "object"
+      },
+      "SlotRef": {
+        "properties": {
+          "type": {
+            "enum": [
+              "location",
+              "box"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "code",
+          "name"
+        ],
+        "title": "SlotRef",
         "type": "object"
       },
       "BoxIn": {

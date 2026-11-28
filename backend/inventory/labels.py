@@ -7,7 +7,7 @@ from django.utils.safestring import mark_safe
 
 import segno
 
-from .models import Box, LabelTemplate, Location
+from .models import Box, LabelTemplate, Location, things_behind
 
 PAGE_CSS = """
 @page {{ size: {pw}mm {ph}mm; margin: 0; }}
@@ -28,10 +28,13 @@ class Label:
     code: str
     url: str
     location: str
-    # Slot within the parent, so things taken out together can be put back in order.
-    position: int | None = None
+    # Slot within the parent, so things taken out together can be put back in order:
+    # its number, or its grid cell ("B3") when the parent has a grid.
+    position: str | None = None
     position_in: str = ""
     position_text: str = ""
+    # Names of what sits directly behind it (the back drawer behind a front one).
+    behind: str = ""
 
 
 def _slot_place(parent: Location) -> str:
@@ -46,10 +49,16 @@ def _slot_place(parent: Location) -> str:
 
 
 def _slot(position: int | None, parent: Location | None) -> dict:
-    if position is None or parent is None:
+    name = parent.slot_name(position) if parent is not None else None
+    if name is None:
         return {}
     place = _slot_place(parent)
-    return {"position": position, "position_in": place, "position_text": f"Slot {position} in {place}"}
+    return {
+        "position": name,
+        "position_in": place,
+        "position_text": f"Slot {name} in {place}",
+        "behind": ", ".join(thing.name for thing in things_behind(parent, position)),
+    }
 
 
 def box_label(box: Box) -> Label:

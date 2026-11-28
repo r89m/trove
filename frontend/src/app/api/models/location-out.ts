@@ -3,8 +3,20 @@
 
 import { Kind } from '../models/kind';
 export interface LocationOut {
+
+  /**
+   * The location directly behind this one
+   */
+  behind_id: (number | null);
   box_count: number;
   code: string;
+  grid_columns: (number | null);
+
+  /**
+   * The slot as a grid cell, e.g. "B2", when the parent has a grid and it is placed
+   */
+  grid_ref: (string | null);
+  grid_rows: (number | null);
   id: number;
   kind: Kind;
   name: string;

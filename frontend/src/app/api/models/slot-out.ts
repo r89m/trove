@@ -14,6 +14,11 @@ export interface SlotOut {
   box_count?: (number | null);
   code: string;
   cover_photo_url: (string | null);
+
+  /**
+   * The slot as a grid cell, e.g. "B2", when the parent has a grid and it is placed
+   */
+  grid_ref: (string | null);
   item_count: number;
 
   /**

@@ -4,10 +4,26 @@
 import { ItemOut } from '../models/item-out';
 import { MoveOut } from '../models/move-out';
 import { PhotoOut } from '../models/photo-out';
+import { SlotRef } from '../models/slot-ref';
 export interface BoxDetail {
+
+  /**
+   * What sits directly behind this box, e.g. the back drawer
+   */
+  behind: Array<SlotRef>;
   code: string;
   created_at: string;
   description: string;
+
+  /**
+   * The slot as a grid cell, e.g. "B2", when the parent has a grid and it is placed
+   */
+  grid_ref: (string | null);
+
+  /**
+   * What sits directly in front of this box
+   */
+  in_front: Array<SlotRef>;
   items: Array<ItemOut>;
   last_verified_at: (string | null);
   location_id: (number | null);

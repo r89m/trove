@@ -16,7 +16,7 @@ import { BoxSummary } from '../api/models';
       <div class="info">
         <strong>{{ box().name }}</strong> <span class="code">{{ box().code }}</span>
         <div class="muted">
-          {{ box().location_path || 'No location set' }}@if (box().position !== null) { · slot {{ box().position }}}
+          {{ box().location_path || 'No location set' }}@if (box().position !== null) { · slot {{ box().grid_ref ?? box().position }}}
         </div>
         @if (box().matched_items?.length) {
           <div>Contains: {{ box().matched_items!.join(', ') }}</div>

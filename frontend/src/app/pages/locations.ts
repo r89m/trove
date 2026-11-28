@@ -22,8 +22,9 @@ import { errorText } from '../session';
       <ul class="plain">
         @for (l of locations(); track l.id) {
           <li>
-            <span class="grow"><a [routerLink]="['/location', l.code]">{{ l.path }}</a> <span class="muted">· {{ l.kind }}@if (l.position !== null) { {{ l.position }}} · {{ l.box_count }} {{ l.box_count === 1 ? 'box' : 'boxes' }}</span></span>
+            <span class="grow"><a [routerLink]="['/location', l.code]">{{ l.path }}</a> <span class="muted">· {{ l.kind }}@if (l.position !== null) { {{ l.grid_ref ?? l.position }}}@if (l.grid_columns) { · {{ l.grid_columns }}×{{ l.grid_rows }} grid} · {{ l.box_count }} {{ l.box_count === 1 ? 'box' : 'boxes' }}</span></span>
             <button class="link" (click)="rename(l)">Rename</button>
+            <button class="link" (click)="setGrid(l)">Grid</button>
             <button class="link danger" (click)="remove(l)">Delete</button>
           </li>
         } @empty {
@@ -89,7 +90,28 @@ export class LocationsPage {
     const name = prompt('New name', l.name)?.trim();
     if (!name) return;
     return this.run(() =>
-      this.api.invoke(updateLocation, { location_id: l.id, body: { name, kind: l.kind, parent_id: l.parent_id, position: l.position } }),
+      this.api.invoke(updateLocation, { location_id: l.id, body: { ...this.settings(l), name } }),
+    );
+  }
+
+  /** Everything the update replaces, as it is now. */
+  private settings(l: LocationOut) {
+    const { name, kind, parent_id, position, grid_columns, grid_rows, behind_id } = l;
+    return { name, kind, parent_id, position, grid_columns, grid_rows, behind_id };
+  }
+
+  setGrid(l: LocationOut) {
+    const current = l.grid_columns ? `${l.grid_columns}×${l.grid_rows}` : '';
+    const answer = prompt('Grid as columns × rows, e.g. 5×5. Leave empty for a numbered list.', current);
+    if (answer === null) return;
+    const size = answer.trim().match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
+    if (answer.trim() && !size) {
+      this.error.set('Write the grid as columns × rows, e.g. 5×5');
+      return;
+    }
+    const [grid_columns, grid_rows] = size ? [Number(size[1]), Number(size[2])] : [null, null];
+    return this.run(() =>
+      this.api.invoke(updateLocation, { location_id: l.id, body: { ...this.settings(l), grid_columns, grid_rows } }),
     );
   }
 

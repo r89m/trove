@@ -15,7 +15,7 @@ import { LocationMatch } from '../api/models';
       }
       <div class="info">
         <strong>{{ place().name }}</strong> <span class="code">{{ place().code }}</span>
-        <div class="muted">{{ place().path }} · {{ place().kind }}</div>
+        <div class="muted">{{ place().path }} · {{ place().kind }}@if (place().position !== null) { · slot {{ place().grid_ref ?? place().position }}}</div>
         @if (place().matched_items.length) {
           <div>Contains: {{ place().matched_items.join(', ') }}</div>
         }

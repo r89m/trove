@@ -4,9 +4,9 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { Api } from '../api/api';
 import {
-  createShare, deleteBox, deleteShare, getBox, listLocations, listShares, moveBox, updateBox, verifyBox,
+  createShare, deleteBox, deleteShare, getBox, getLocation, listLocations, listShares, moveBox, updateBox, verifyBox,
 } from '../api/functions';
-import { BoxDetail, LocationOut, ShareOut } from '../api/models';
+import { BoxDetail, LocationDetail, LocationOut, ShareOut } from '../api/models';
 import { errorText } from '../session';
 import { ContentsCard } from '../components/contents-card';
 import { LabelPrint } from '../components/label-print';
@@ -39,12 +39,30 @@ import { PhotosCard } from '../components/photos-card';
             }
           </select>
         </label>
-        @if (b.location_id !== null) {
+        @if (b.location_id !== null && currentLocation()?.grid_columns) {
+          @if (parentGrid(); as grid) {
+            <label class="row">
+              <span class="grow muted">Cell in {{ grid.name }}, printed on the label</span>
+              <select class="grow" (change)="setPosition($event)">
+                <option value="">Not placed</option>
+                @for (c of grid.cells; track c.position) {
+                  <option [value]="c.position" [selected]="b.grid_ref !== null && c.position === b.position">{{ cellText(grid, c.position, c.grid_ref) }}</option>
+                }
+              </select>
+            </label>
+          }
+        } @else if (b.location_id !== null) {
           <label class="row">
             <span class="grow muted">Slot in {{ currentLocation()?.name ?? 'its location' }}, printed on the label</span>
             <input class="slot" type="number" min="1" inputmode="numeric" placeholder="None"
               [value]="b.position ?? ''" (change)="setPosition($event)" />
           </label>
+        }
+        @for (t of b.behind; track t.code) {
+          <div class="muted">Behind this: <a [routerLink]="[t.type === 'box' ? '/box' : '/location', t.code]">{{ t.name }}</a></div>
+        }
+        @for (t of b.in_front; track t.code) {
+          <div class="muted">In front of this: <a [routerLink]="[t.type === 'box' ? '/box' : '/location', t.code]">{{ t.name }}</a></div>
         }
         <div class="row">
           <span class="grow muted">
@@ -108,6 +126,8 @@ export class BoxPage {
   protected locations = signal<LocationOut[]>([]);
   protected currentLocation = computed(() => this.locations().find((l) => l.id === this.box()?.location_id));
   protected owner = computed(() => ({ type: 'box' as const, code: this.code() }));
+  /** The box's location when it has a grid, for picking a cell. */
+  protected parentGrid = signal<LocationDetail | null>(null);
   protected shares = signal<ShareOut[]>([]);
   protected error = signal('');
   protected copied = signal('');
@@ -123,6 +143,21 @@ export class BoxPage {
       });
     });
     this.api.invoke(listLocations).then((l) => this.locations.set(l));
+    effect(() => {
+      const location = this.currentLocation();
+      this.box(); // occupants change as boxes move
+      if (!location?.grid_columns) {
+        this.parentGrid.set(null);
+        return;
+      }
+      this.api.invoke(getLocation, { code: location.code }).then((l) => this.parentGrid.set(l), () => this.parentGrid.set(null));
+    });
+  }
+
+  /** "B2 · Screws" for a cell, naming whatever else is in it. */
+  protected cellText(grid: LocationDetail, position: number, ref: string) {
+    const others = grid.slots.filter((s) => s.position === position && s.grid_ref && s.code !== this.code().toUpperCase());
+    return others.length ? `${ref} · ${others.map((s) => s.name).join(', ')}` : ref;
   }
 
   private show(box: BoxDetail) {
@@ -158,13 +193,15 @@ export class BoxPage {
   }
 
   setPosition(event: Event) {
-    const input = event.target as HTMLInputElement;
+    const input = event.target as HTMLInputElement | HTMLSelectElement;
     const position = input.value === '' ? null : Number(input.value);
     this.run(async () => {
       try {
         this.show(await this.api.invoke(updateBox, { code: this.code(), body: { position } }));
       } finally {
-        input.value = String(this.box()?.position ?? '');
+        const box = this.box();
+        // A select shows "Not placed" for a slot outside the grid.
+        input.value = String((input instanceof HTMLSelectElement && !box?.grid_ref ? null : box?.position) ?? '');
       }
     });
   }
