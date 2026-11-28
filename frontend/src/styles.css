@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f5f1, #17181a);
+  --card: light-dark(#ffffff, #212326);
+  --text: light-dark(#1d1f21, #e8e6e1);
+  --muted: light-dark(#6a6d70, #9a9da0);
+  --line: light-dark(#dcdad3, #36393d);
+  --accent: light-dark(#1f6f5c, #5cc2a8);
+  --accent-text: light-dark(#ffffff, #10201c);
+  --danger: light-dark(#b3372b, #f08a7e);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
+main { max-width: 860px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 1.5rem; margin: 8px 0 12px; }
+h2 { font-size: 1.1rem; margin: 0 0 10px; }
+a { color: var(--accent); }
+.muted { color: var(--muted); font-size: .9rem; }
+.error { color: var(--danger); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin: 12px 0; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.row > .grow { flex: 1 1 180px; min-width: 0; }
+.stack { display: grid; gap: 8px; }
+input, select, textarea, button { font: inherit; color: inherit; }
+input, select, textarea {
+  width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+}
+input[type=checkbox] { width: auto; }
+button {
+  padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); cursor: pointer;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+button.danger { color: var(--danger); }
+button.link { border: 0; background: none; padding: 4px 6px; color: var(--muted); }
+button:disabled { opacity: .5; cursor: default; }
+.code { font-family: ui-monospace, monospace; letter-spacing: .08em; color: var(--muted); }
+ul.plain { list-style: none; margin: 0; padding: 0; }
+ul.plain li { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+ul.plain li:first-child { border-top: 0; }
+ul.plain li > .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }

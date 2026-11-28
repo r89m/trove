@@ -1,0 +1,26 @@
+services:
+  api:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env}
+      TZ: ${TZ:-Europe/London}
+      X_ACCEL_PREFIX: /protected-media
+    volumes:
+      - data:/data
+      - static:/static
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on: [api]
+    ports:
+      - "${PORT:-8080}:80"
+    volumes:
+      - data:/data:ro
+      - static:/static:ro
+
+volumes:
+  data: # SQLite database and photos. Back this up.
+  static:

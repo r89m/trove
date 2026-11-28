@@ -1,0 +1,49 @@
+# Storage
+
+Household storage manager: rooms → units → boxes, QR labels, photos of box contents,
+a searchable contents list, and secret read-only share links.
+
+- `backend/` – Django + Django Ninja API, label PDFs (WeasyPrint), share-link pages.
+- `frontend/` – Angular app. `src/app/api/` is generated from `openapi.json`; do not edit it.
+- `compose.yaml` – two containers, `web` (nginx + Angular) and `api` (Django), on one origin.
+
+## Run it
+
+    cp .env.example .env      # set SECRET_KEY and PUBLIC_URL
+    docker compose up -d --build
+
+Point Nginx Proxy Manager at `PORT` (default 8080). The first visit asks you to create
+the admin account. Add further users in Django admin at `/admin/`.
+
+`PUBLIC_URL` is encoded in every QR label, so settle on it before printing.
+All data (SQLite database and photos) lives in the `data` volume.
+
+## Develop
+
+    cd backend  && DEBUG=1 uv run python manage.py migrate && DEBUG=1 uv run python manage.py seed_label_templates
+    cd backend  && DEBUG=1 uv run python manage.py runserver      # API on :8000
+    cd frontend && npm start                                      # app on :4200, proxies to :8000
+
+Label PDFs need Pango on the host (`brew install pango`); everything else runs without it.
+
+After changing the API, regenerate the schema and the Angular client:
+
+    cd backend  && DEBUG=1 uv run python manage.py export_openapi_schema --api inventory.api.api --indent 2 > ../openapi.json
+    cd frontend && npm run api
+
+Tests: `cd backend && DEBUG=1 uv run python manage.py test`
+
+## Label templates
+
+Templates are rows in the database, edited in Django admin under **Label templates**.
+Each has a page size, a label size, and an HTML/CSS body rendered once per label with
+`name`, `description`, `code`, `location`, `url` and `qr` available, plus the thing's slot in
+its parent: `position` (a number, empty when it has no slot), `position_in` (where that
+slot is: the parent's name, with the grandparent's in front when the parent is a part of a
+unit or room, e.g. "Tool unit › Back") and `position_text` (e.g. "Slot 3 in Tool unit"). Boxes and locations share the same
+templates. Labels smaller than the page are tiled onto it for cutting.
+To support a new stock, add a template with that stock's page size.
+
+`manage.py seed_label_templates --reset` restores the three built-in templates,
+discarding any edits made to them. Without `--reset`, existing templates are never
+changed, so an upgrade that improves the built-ins does not reach a database that already has them.

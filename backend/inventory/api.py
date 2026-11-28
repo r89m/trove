@@ -1,0 +1,700 @@
+"""JSON API used by the Angular app. The OpenAPI schema is served at /api/openapi.json."""
+from collections import Counter
+from datetime import datetime
+from io import BytesIO
+from typing import Literal
+
+from django.contrib.auth import authenticate, get_user_model, login, logout
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django.core.files.base import ContentFile
+from django.db import transaction
+from django.db.models import Prefetch, ProtectedError, Q
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from django.views.decorators.csrf import ensure_csrf_cookie
+from ninja import Field, File, NinjaAPI, Query, Schema, UploadedFile
+from ninja.decorators import decorate_view
+from ninja.errors import HttpError
+from ninja.security import django_auth
+from PIL import Image, ImageOps
+
+from .labels import box_label, location_label, render_label_pdf
+from .models import Box, Item, LabelTemplate, Location, MoveEvent, Photo, ShareLink
+from .views import serve_protected
+
+MAX_PHOTO_PX = 2000
+# How many item names a slot in a location's overview shows before "+N more".
+SLOT_ITEM_PREVIEW = 3
+
+
+class Api(NinjaAPI):
+    def get_openapi_operation_id(self, operation) -> str:
+        # Plain function names give the generated Angular client readable method names.
+        return operation.view_func.__name__
+
+
+api = Api(title="Storage Manager", version="0.1.0", auth=django_auth)
+
+
+# ---------------------------------------------------------------- schemas
+
+
+class SessionOut(Schema):
+    authenticated: bool
+    username: str
+    is_staff: bool
+    needs_setup: bool
+
+
+class CredentialsIn(Schema):
+    username: str
+    password: str
+
+
+class LocationOut(Schema):
+    id: int
+    code: str
+    url: str
+    name: str
+    kind: Location.Kind
+    parent_id: int | None
+    position: int | None
+    path: str
+    box_count: int
+
+    @staticmethod
+    def resolve_box_count(obj) -> int:
+        return obj.boxes.count()
+
+
+class LocationIn(Schema):
+    name: str
+    kind: Location.Kind = Location.Kind.ROOM
+    parent_id: int | None = None
+    position: int | None = Field(None, ge=1)
+
+
+class ItemOut(Schema):
+    id: int
+    name: str
+    quantity: int
+    notes: str
+
+
+class ItemIn(Schema):
+    name: str
+    quantity: int = 1
+    notes: str = ""
+
+
+class PhotoOut(Schema):
+    id: int
+    caption: str
+    url: str
+    created_at: datetime
+
+    @staticmethod
+    def resolve_url(obj) -> str:
+        return f"/api/photos/{obj.id}/file"
+
+
+class SlotOut(Schema):
+    """One thing directly inside a location: a child location (drawer, shelf...) or a box."""
+
+    type: Literal["location", "box"]
+    code: str
+    name: str
+    kind: Location.Kind | None = None
+    position: int | None
+    cover_photo_url: str | None
+    item_names: list[str] = Field(description=f"The first {SLOT_ITEM_PREVIEW} items, by name")
+    item_count: int
+    box_count: int | None = Field(None, description="Boxes anywhere inside a child location")
+
+
+class LocationDetail(LocationOut):
+    items: list[ItemOut]
+    photos: list[PhotoOut]
+    slots: list[SlotOut] = Field(description="Child locations and boxes in physical order")
+
+
+class SlotPositionIn(Schema):
+    type: Literal["location", "box"]
+    code: str
+    position: int | None = Field(None, ge=1)
+
+
+class LocationMatch(Schema):
+    code: str
+    name: str
+    kind: Location.Kind
+    path: str
+    cover_photo_url: str | None
+    matched_items: list[str]
+
+
+class MoveOut(Schema):
+    from_path: str
+    to_path: str
+    moved_by: str
+    moved_at: datetime
+
+    @staticmethod
+    def resolve_moved_by(obj) -> str:
+        return obj.moved_by.username if obj.moved_by else ""
+
+
+class BoxSummary(Schema):
+    code: str
+    name: str
+    description: str
+    location_id: int | None
+    location_path: str
+    position: int | None
+    photo_count: int
+    cover_photo_url: str | None
+    matched_items: list[str] = []
+    last_verified_at: datetime | None
+
+    @staticmethod
+    def resolve_location_path(obj) -> str:
+        return obj.location.path if obj.location else ""
+
+    @staticmethod
+    def resolve_photo_count(obj) -> int:
+        return len(obj.photos.all())
+
+    @staticmethod
+    def resolve_cover_photo_url(obj) -> str | None:
+        photos = list(obj.photos.all())
+        return f"/api/photos/{photos[0].id}/file" if photos else None
+
+    @staticmethod
+    def resolve_matched_items(obj) -> list[str]:
+        return getattr(obj, "matched_items", [])
+
+
+class BoxDetail(Schema):
+    code: str
+    name: str
+    description: str
+    location_id: int | None
+    location_path: str
+    position: int | None
+    url: str
+    created_at: datetime
+    updated_at: datetime
+    last_verified_at: datetime | None
+    items: list[ItemOut]
+    photos: list[PhotoOut]
+    moves: list[MoveOut]
+
+    @staticmethod
+    def resolve_location_path(obj) -> str:
+        return obj.location.path if obj.location else ""
+
+
+class BoxIn(Schema):
+    name: str
+    description: str = ""
+    location_id: int | None = None
+    position: int | None = Field(None, ge=1)
+
+
+class BoxPatch(Schema):
+    """Only the fields sent are changed. Send `position: null` to clear the slot."""
+
+    name: str | None = None
+    description: str | None = None
+    position: int | None = Field(None, ge=1)
+
+
+class MoveIn(Schema):
+    location_id: int | None
+
+
+class ShareOut(Schema):
+    id: int
+    url: str
+    box_code: str | None
+    box_name: str | None
+    note: str
+    created_at: datetime
+    expires_at: datetime | None
+
+    @staticmethod
+    def resolve_box_code(obj) -> str | None:
+        return obj.box.code if obj.box else None
+
+    @staticmethod
+    def resolve_box_name(obj) -> str | None:
+        return obj.box.name if obj.box else None
+
+
+class ShareIn(Schema):
+    box_code: str | None = None
+    note: str = ""
+    expires_at: datetime | None = None
+
+
+class LabelTemplateOut(Schema):
+    slug: str
+    name: str
+    page_width_mm: float
+    page_height_mm: float
+    label_width_mm: float
+    label_height_mm: float
+    per_page: int
+
+
+# ---------------------------------------------------------------- auth
+
+
+def _session(request) -> dict:
+    user = request.user
+    return {
+        "authenticated": user.is_authenticated,
+        "username": user.get_username() if user.is_authenticated else "",
+        "is_staff": bool(user.is_staff),
+        "needs_setup": not get_user_model().objects.exists(),
+    }
+
+
+@api.get("/auth/session", response=SessionOut, auth=None, tags=["auth"])
+@decorate_view(ensure_csrf_cookie)
+def get_session(request):
+    return _session(request)
+
+
+@api.post("/auth/login", response=SessionOut, auth=None, tags=["auth"])
+def log_in(request, data: CredentialsIn):
+    user = authenticate(request, username=data.username, password=data.password)
+    if user is None:
+        raise HttpError(401, "Wrong username or password")
+    login(request, user)
+    return _session(request)
+
+
+@api.post("/auth/logout", response=SessionOut, auth=None, tags=["auth"])
+def log_out(request):
+    logout(request)
+    return _session(request)
+
+
+@api.post("/auth/setup", response=SessionOut, auth=None, tags=["auth"])
+def setup_first_user(request, data: CredentialsIn):
+    """Create the first (admin) account. Only works while no accounts exist."""
+    User = get_user_model()
+    if User.objects.exists():
+        raise HttpError(403, "Setup has already been completed")
+    try:
+        validate_password(data.password)
+    except ValidationError as e:
+        raise HttpError(400, " ".join(e.messages))
+    if not data.username.strip():
+        raise HttpError(400, "Username is required")
+    user = User.objects.create_superuser(username=data.username.strip(), password=data.password)
+    login(request, user)
+    return _session(request)
+
+
+# ---------------------------------------------------------------- locations
+
+
+@api.get("/locations", response=list[LocationOut], tags=["locations"])
+def list_locations(request):
+    """Every location as a tree, depth first, with siblings in physical order."""
+    locations = list(Location.objects.select_related("parent__parent__parent"))  # already in sibling order
+    children: dict[int | None, list[Location]] = {}
+    for l in locations:
+        children.setdefault(l.parent_id, []).append(l)
+    known = {l.pk for l in locations}
+    # A parent that is not in the list cannot happen, but would otherwise hide a whole subtree.
+    roots = [l for l in locations if l.parent_id is None or l.parent_id not in known]
+    ordered, stack, seen = [], list(reversed(roots)), set()
+    while stack:
+        node = stack.pop()
+        if node.pk in seen:
+            continue
+        seen.add(node.pk)
+        ordered.append(node)
+        stack.extend(reversed(children.get(node.pk, [])))
+    return ordered
+
+
+def _cover_url(photos) -> str | None:
+    photos = list(photos)
+    return f"/api/photos/{photos[0].id}/file" if photos else None
+
+
+def _slots(location: Location) -> list[dict]:
+    children = list(location.children.prefetch_related("items", "photos"))
+    boxes = list(location.boxes.prefetch_related("items", "photos"))
+    # Boxes anywhere below each child, counted from two cheap queries rather than one per child.
+    parents = dict(Location.objects.values_list("pk", "parent_id"))
+    per_location = Counter(Box.objects.filter(location__isnull=False).values_list("location_id", flat=True))
+    under = Counter()
+    for location_id, n in per_location.items():
+        node, seen = location_id, set()
+        while node is not None and node not in seen:
+            seen.add(node)
+            under[node] += n
+            node = parents.get(node)
+
+    def contents(obj) -> dict:
+        items = list(obj.items.all())
+        return {
+            "code": obj.code,
+            "name": obj.name,
+            "position": obj.position,
+            "cover_photo_url": _cover_url(obj.photos.all()),
+            "item_names": [i.name for i in items[:SLOT_ITEM_PREVIEW]],
+            "item_count": len(items),
+        }
+
+    slots = [
+        {"type": "location", "kind": c.kind, "box_count": under[c.pk], **contents(c)} for c in children
+    ] + [{"type": "box", **contents(b)} for b in boxes]
+    slots.sort(key=lambda s: (s["position"] is None, s["position"] or 0, s["name"].lower()))
+    return slots
+
+
+def _location_detail(location: Location) -> Location:
+    location.slots = _slots(location)
+    return location
+
+
+def _location(code: str) -> Location:
+    return get_object_or_404(
+        Location.objects.select_related("parent__parent__parent").prefetch_related("items", "photos"),
+        code=code.upper(),
+    )
+
+
+@api.get("/locations/code/{code}", response=LocationDetail, tags=["locations"])
+def get_location(request, code: str):
+    """A location with its own contents and photos, and its slots in physical order."""
+    return _location_detail(_location(code))
+
+
+@api.post("/locations/code/{code}/positions", response=LocationDetail, tags=["locations"])
+def set_slot_positions(request, code: str, data: list[SlotPositionIn]):
+    """Set the positions of things directly inside this location, all at once."""
+    location = _location(code)
+    with transaction.atomic():
+        for slot in data:
+            model, parent = (Location, "parent") if slot.type == "location" else (Box, "location")
+            updated = model.objects.filter(code=slot.code.upper(), **{parent: location}).update(
+                position=slot.position
+            )
+            if not updated:
+                raise HttpError(400, f"{slot.code} is not directly inside {location.name}")
+    return _location_detail(location)
+
+
+@api.get("/locations/search", response=list[LocationMatch], tags=["locations"])
+def search_locations(request, q: str, location_id: int | None = None):
+    """Locations whose name or own contents match `q`, e.g. the fixed drawer holding the scissors."""
+    q = q.strip()
+    if not q:
+        return []
+    locations = Location.objects.select_related("parent__parent__parent").prefetch_related(
+        Prefetch("items", queryset=Item.objects.filter(name__icontains=q), to_attr="matching"), "photos"
+    )
+    if location_id is not None:
+        locations = locations.filter(pk__in=get_object_or_404(Location, pk=location_id).descendant_ids())
+    found = list(
+        locations.filter(Q(name__icontains=q) | Q(code__iexact=q) | Q(items__name__icontains=q)).distinct()
+    )
+    results = [
+        {
+            "code": l.code,
+            "name": l.name,
+            "kind": l.kind,
+            "path": l.path,
+            "cover_photo_url": _cover_url(l.photos.all()),
+            "matched_items": [i.name for i in l.matching],
+        }
+        for l in found
+    ]
+    results.sort(key=lambda r: (not r["matched_items"], r["path"].lower()))
+    return results
+
+
+def _check_parent(location: Location | None, parent_id: int | None) -> None:
+    if parent_id is None:
+        return
+    if not Location.objects.filter(pk=parent_id).exists():
+        raise HttpError(400, "Parent location does not exist")
+    if location is not None and parent_id in location.descendant_ids():
+        raise HttpError(400, "A location cannot be moved inside itself")
+
+
+@api.post("/locations", response=LocationOut, tags=["locations"])
+def create_location(request, data: LocationIn):
+    _check_parent(None, data.parent_id)
+    return Location.objects.create(**data.dict())
+
+
+@api.put("/locations/{location_id}", response=LocationOut, tags=["locations"])
+def update_location(request, location_id: int, data: LocationIn):
+    location = get_object_or_404(Location, pk=location_id)
+    _check_parent(location, data.parent_id)
+    for field, value in data.dict().items():
+        setattr(location, field, value)
+    location.save()
+    return location
+
+
+@api.delete("/locations/{location_id}", response={204: None}, tags=["locations"])
+def delete_location(request, location_id: int):
+    """Delete an empty location. Its own contents list and photos go with it."""
+    location = get_object_or_404(Location, pk=location_id)
+    if location.boxes.exists():
+        raise HttpError(409, "Move the boxes out of this location first")
+    if location.children.exists():
+        raise HttpError(409, "Remove the locations inside this one first")
+    files = [photo.image for photo in location.photos.all()]
+    try:
+        location.delete()
+    except ProtectedError:
+        raise HttpError(409, "Remove the locations inside this one first")
+    # Only once the rows are gone, so a failed delete never leaves photos without files.
+    for image in files:
+        image.delete(save=False)
+    return 204, None
+
+
+# ---------------------------------------------------------------- boxes
+
+
+def _boxes():
+    return Box.objects.select_related("location__parent__parent__parent").prefetch_related("photos")
+
+
+def _box(code: str) -> Box:
+    return get_object_or_404(_boxes(), code=code.upper())
+
+
+@api.get("/boxes", response=list[BoxSummary], tags=["boxes"])
+def list_boxes(request, q: str = "", location_id: int | None = None):
+    """List boxes. `q` searches names, descriptions, codes, contents and location names."""
+    boxes = _boxes()
+    if location_id is not None:
+        location = get_object_or_404(Location, pk=location_id)
+        boxes = boxes.filter(location_id__in=location.descendant_ids())
+    q = q.strip()
+    if not q:
+        return boxes
+    boxes = list(
+        boxes.filter(
+            Q(name__icontains=q)
+            | Q(description__icontains=q)
+            | Q(code__iexact=q)
+            | Q(items__name__icontains=q)
+            | Q(location__name__icontains=q)
+        )
+        .distinct()
+        .prefetch_related("items")
+    )
+    for box in boxes:
+        box.matched_items = [i.name for i in box.items.all() if q.lower() in i.name.lower()]
+    # Boxes that actually contain a matching item are the most useful answer to "where is my X".
+    boxes.sort(key=lambda b: (not b.matched_items, b.name.lower()))
+    return boxes
+
+
+NO_SLOT_WITHOUT_LOCATION = "Give the box a location before giving it a slot"
+
+
+@api.post("/boxes", response=BoxDetail, tags=["boxes"])
+def create_box(request, data: BoxIn):
+    if data.location_id is not None and not Location.objects.filter(pk=data.location_id).exists():
+        raise HttpError(400, "Location does not exist")
+    if data.position is not None and data.location_id is None:
+        raise HttpError(400, NO_SLOT_WITHOUT_LOCATION)
+    box = Box.objects.create(**data.dict())
+    if box.location_id:
+        MoveEvent.objects.create(
+            box=box, to_location=box.location, to_path=box.location.path, moved_by=request.user
+        )
+    return box
+
+
+@api.get("/boxes/{code}", response=BoxDetail, tags=["boxes"])
+def get_box(request, code: str):
+    return _box(code)
+
+
+@api.patch("/boxes/{code}", response=BoxDetail, tags=["boxes"])
+def update_box(request, code: str, data: BoxPatch):
+    box = _box(code)
+    for field, value in data.dict(exclude_unset=True).items():
+        # null means "leave alone" for the text fields, but "no slot" for the position.
+        if value is not None or field == "position":
+            setattr(box, field, value)
+    if box.position is not None and box.location_id is None:
+        raise HttpError(400, NO_SLOT_WITHOUT_LOCATION)
+    box.save()
+    return box
+
+
+@api.delete("/boxes/{code}", response={204: None}, tags=["boxes"])
+def delete_box(request, code: str):
+    box = _box(code)
+    for photo in box.photos.all():
+        photo.image.delete(save=False)
+    box.delete()
+    return 204, None
+
+
+@api.post("/boxes/{code}/move", response=BoxDetail, tags=["boxes"])
+def move_box(request, code: str, data: MoveIn):
+    box = _box(code)
+    target = get_object_or_404(Location, pk=data.location_id) if data.location_id else None
+    if (target.pk if target else None) != box.location_id:
+        MoveEvent.objects.create(
+            box=box,
+            from_location=box.location,
+            to_location=target,
+            from_path=box.location.path if box.location else "",
+            to_path=target.path if target else "",
+            moved_by=request.user,
+        )
+        box.location = target
+        box.position = None  # its old slot means nothing in the new place
+        box.save()
+    return box
+
+
+@api.post("/boxes/{code}/verify", response=BoxDetail, tags=["boxes"])
+def verify_box(request, code: str):
+    """Record that someone has just checked the box's contents match its record."""
+    box = _box(code)
+    box.last_verified_at = timezone.now()
+    box.save()
+    return box
+
+
+# ---------------------------------------------------------------- items & photos
+
+
+def _new_item(data: ItemIn, **owner) -> Item:
+    if not data.name.strip():
+        raise HttpError(400, "Item name is required")
+    return Item.objects.create(**owner, **data.dict())
+
+
+@api.post("/boxes/{code}/items", response=ItemOut, tags=["items"])
+def add_item(request, code: str, data: ItemIn):
+    return _new_item(data, box=_box(code))
+
+
+@api.post("/locations/code/{code}/items", response=ItemOut, tags=["items"])
+def add_location_item(request, code: str, data: ItemIn):
+    """Add to the contents list of a fixed drawer or shelf itself (not a box in it)."""
+    return _new_item(data, location=_location(code))
+
+
+@api.delete("/items/{item_id}", response={204: None}, tags=["items"])
+def delete_item(request, item_id: int):
+    get_object_or_404(Item, pk=item_id).delete()
+    return 204, None
+
+
+def _new_photo(image: UploadedFile, code: str, **owner) -> Photo:
+    try:
+        img = ImageOps.exif_transpose(Image.open(image))
+        img.thumbnail((MAX_PHOTO_PX, MAX_PHOTO_PX))
+        out = BytesIO()
+        img.convert("RGB").save(out, "JPEG", quality=85)
+    except Exception:
+        raise HttpError(400, "That file could not be read as an image")
+    photo = Photo(**owner)
+    photo.image.save(f"{code}.jpg", ContentFile(out.getvalue()))
+    return photo
+
+
+@api.post("/boxes/{code}/photos", response=PhotoOut, tags=["photos"])
+def add_photo(request, code: str, image: UploadedFile = File(...)):
+    box = _box(code)
+    return _new_photo(image, box.code, box=box)
+
+
+@api.post("/locations/code/{code}/photos", response=PhotoOut, tags=["photos"])
+def add_location_photo(request, code: str, image: UploadedFile = File(...)):
+    location = _location(code)
+    return _new_photo(image, location.code, location=location)
+
+
+@api.delete("/photos/{photo_id}", response={204: None}, tags=["photos"])
+def delete_photo(request, photo_id: int):
+    photo = get_object_or_404(Photo, pk=photo_id)
+    photo.image.delete(save=False)
+    photo.delete()
+    return 204, None
+
+
+@api.get("/photos/{photo_id}/file", include_in_schema=False)
+def photo_file(request, photo_id: int):
+    return serve_protected(get_object_or_404(Photo, pk=photo_id).image)
+
+
+# ---------------------------------------------------------------- share links
+
+
+@api.get("/shares", response=list[ShareOut], tags=["shares"])
+def list_shares(request, box_code: str | None = None):
+    shares = ShareLink.objects.select_related("box")
+    if box_code:
+        shares = shares.filter(box__code=box_code.upper())
+    return shares
+
+
+@api.post("/shares", response=ShareOut, tags=["shares"])
+def create_share(request, data: ShareIn):
+    box = _box(data.box_code) if data.box_code else None
+    return ShareLink.objects.create(
+        box=box, note=data.note, expires_at=data.expires_at, created_by=request.user
+    )
+
+
+@api.delete("/shares/{share_id}", response={204: None}, tags=["shares"])
+def delete_share(request, share_id: int):
+    get_object_or_404(ShareLink, pk=share_id).delete()
+    return 204, None
+
+
+# ---------------------------------------------------------------- labels
+
+
+@api.get("/label-templates", response=list[LabelTemplateOut], tags=["labels"])
+def list_label_templates(request):
+    return LabelTemplate.objects.all()
+
+
+@api.get("/labels.pdf", include_in_schema=False)
+def labels_pdf(
+    request,
+    template: str,
+    codes: list[str] = Query(default=[]),
+    locations: list[str] = Query(default=[]),
+):
+    """Labels for the boxes in `codes` followed by the locations in `locations`, in the order given."""
+    label_template = get_object_or_404(LabelTemplate, slug=template)
+    codes = [c.upper() for c in codes]
+    locations = [c.upper() for c in locations]
+    boxes = {b.code: b for b in _boxes().filter(code__in=codes)}
+    places = {
+        l.code: l
+        for l in Location.objects.select_related("parent__parent__parent").filter(code__in=locations)
+    }
+    labels = [box_label(boxes[c]) for c in codes if c in boxes]
+    labels += [location_label(places[c]) for c in locations if c in places]
+    if not labels:
+        raise HttpError(400, "Nothing to print")
+    response = HttpResponse(render_label_pdf(label_template, labels), content_type="application/pdf")
+    response["Content-Disposition"] = 'inline; filename="labels.pdf"'
+    return response
