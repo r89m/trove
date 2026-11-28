@@ -26,6 +26,9 @@ import { errorText } from '../session';
       <p class="error">{{ error() }}</p>
     }
     @if (hits(); as found) {
+      @if (matches().length) {
+        <h2 class="found">{{ matches().length }} {{ matches().length === 1 ? 'match' : 'matches' }}</h2>
+      }
       @for (hit of matches(); track hit.type + hit.code) {
         <app-search-result [hit]="hit" />
       }
@@ -60,7 +63,8 @@ import { errorText } from '../session';
     </form>
   `,
   styles: `
-    .related { margin: 20px 0 0; color: var(--muted); font-size: .95rem; }
+    .found, .related { margin: 20px 0 0; color: var(--muted); font-size: .95rem; }
+    .found { margin-top: 4px; }
   `,
 })
 export class HomePage {
