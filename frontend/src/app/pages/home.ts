@@ -1,19 +1,19 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { Api } from '../api/api';
-import { createBox, listBoxes, listLocations, searchLocations } from '../api/functions';
-import { BoxSummary, LocationMatch, LocationOut } from '../api/models';
+import { createBox, listBoxes, listLocations, search } from '../api/functions';
+import { BoxSummary, LocationOut, SearchHit } from '../api/models';
 import { BoxCard } from '../components/box-card';
-import { LocationCard } from '../components/location-card';
+import { SearchResult } from '../components/search-result';
 import { errorText } from '../session';
 
 @Component({
-  imports: [FormsModule, BoxCard, LocationCard],
+  imports: [FormsModule, BoxCard, SearchResult],
   template: `
     <div class="row">
       <input class="grow" type="search" placeholder="Search boxes, drawers and contents, e.g. scissors"
-        [ngModel]="q()" (ngModelChange)="search($event)" />
+        [ngModel]="q()" (ngModelChange)="typed($event)" />
       <select class="grow" [ngModel]="locationId()" (ngModelChange)="locationId.set($event); load()">
         <option [ngValue]="null">Everywhere</option>
         @for (l of locations(); track l.id) {
@@ -25,16 +25,24 @@ import { errorText } from '../session';
     @if (error()) {
       <p class="error">{{ error() }}</p>
     }
-    @for (place of places(); track place.code) {
-      <app-location-card [place]="place" />
-    }
-    @if (boxes(); as list) {
+    @if (hits(); as found) {
+      @for (hit of matches(); track hit.type + hit.code) {
+        <app-search-result [hit]="hit" />
+      }
+      @if (related().length) {
+        <h2 class="related">{{ matches().length ? 'Related' : 'No exact matches. Related' }}</h2>
+        @for (hit of related(); track hit.type + hit.code) {
+          <app-search-result [hit]="hit" />
+        }
+      }
+      @if (!found.length) {
+        <p class="muted">Nothing matches.</p>
+      }
+    } @else if (boxes(); as list) {
       @for (box of list; track box.code) {
         <app-box-card [box]="box" />
       } @empty {
-        @if (!places().length) {
-          <p class="muted">{{ q() || locationId() !== null ? 'Nothing matches.' : 'No boxes yet. Add your first one below.' }}</p>
-        }
+        <p class="muted">{{ locationId() !== null ? 'No boxes here.' : 'No boxes yet. Add your first one below.' }}</p>
       }
     }
 
@@ -51,12 +59,18 @@ import { errorText } from '../session';
       <button class="primary" [disabled]="!name.trim()">Add box</button>
     </form>
   `,
+  styles: `
+    .related { margin: 20px 0 0; color: var(--muted); font-size: .95rem; }
+  `,
 })
 export class HomePage {
   private api = inject(Api);
   private router = inject(Router);
   protected boxes = signal<BoxSummary[] | null>(null);
-  protected places = signal<LocationMatch[]>([]);
+  /** Search results, or null when not searching. */
+  protected hits = signal<SearchHit[] | null>(null);
+  protected matches = computed(() => (this.hits() ?? []).filter((h) => !h.related));
+  protected related = computed(() => (this.hits() ?? []).filter((h) => h.related));
   protected locations = signal<LocationOut[]>([]);
   protected q = signal('');
   protected locationId = signal<number | null>(null);
@@ -71,7 +85,7 @@ export class HomePage {
     this.api.invoke(listLocations).then((l) => this.locations.set(l));
   }
 
-  search(q: string) {
+  typed(q: string) {
     this.q.set(q);
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.load(), 250);
@@ -81,14 +95,16 @@ export class HomePage {
     const q = this.q();
     try {
       const location_id = this.locationId() ?? undefined;
-      const [boxes, places] = await Promise.all([
-        this.api.invoke(listBoxes, { q, location_id }),
-        q.trim() ? this.api.invoke(searchLocations, { q, location_id }) : Promise.resolve([]),
-      ]);
-      // A slow response for an older query must not overwrite a newer one.
-      if (q === this.q()) {
+      if (q.trim()) {
+        const hits = await this.api.invoke(search, { q, location_id });
+        // A slow response for an older query must not overwrite a newer one.
+        if (q !== this.q() || location_id !== (this.locationId() ?? undefined)) return;
+        this.hits.set(hits);
+      } else {
+        const boxes = await this.api.invoke(listBoxes, { location_id });
+        if (this.q().trim() || location_id !== (this.locationId() ?? undefined)) return;
+        this.hits.set(null);
         this.boxes.set(boxes);
-        this.places.set(places);
       }
       this.error.set('');
     } catch (e) {

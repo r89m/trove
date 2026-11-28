@@ -17,8 +17,6 @@ export type { GetLocation$Params as GetLocation$Params } from './fn/locations/ge
 export { getLocation as getLocation } from './fn/locations/get-location';
 export type { SetSlotPositions$Params as SetSlotPositions$Params } from './fn/locations/set-slot-positions';
 export { setSlotPositions as setSlotPositions } from './fn/locations/set-slot-positions';
-export type { SearchLocations$Params as SearchLocations$Params } from './fn/locations/search-locations';
-export { searchLocations as searchLocations } from './fn/locations/search-locations';
 export type { UpdateLocation$Params as UpdateLocation$Params } from './fn/locations/update-location';
 export { updateLocation as updateLocation } from './fn/locations/update-location';
 export type { DeleteLocation$Params as DeleteLocation$Params } from './fn/locations/delete-location';
@@ -37,6 +35,8 @@ export type { MoveBox$Params as MoveBox$Params } from './fn/boxes/move-box';
 export { moveBox as moveBox } from './fn/boxes/move-box';
 export type { VerifyBox$Params as VerifyBox$Params } from './fn/boxes/verify-box';
 export { verifyBox as verifyBox } from './fn/boxes/verify-box';
+export type { Search$Params as Search$Params } from './fn/search/search';
+export { search as search } from './fn/search/search';
 export type { AddItem$Params as AddItem$Params } from './fn/items/add-item';
 export { addItem as addItem } from './fn/items/add-item';
 export type { AddLocationItem$Params as AddLocationItem$Params } from './fn/items/add-location-item';

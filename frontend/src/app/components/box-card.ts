@@ -2,7 +2,7 @@ import { Component, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { BoxSummary } from '../api/models';
 
-/** One box in a list: cover photo, name, code, where it is, and any contents that matched a search. */
+/** One box in a list: cover photo, name, code, where it is and its description. */
 @Component({
   selector: 'app-box-card',
   imports: [RouterLink],
@@ -18,9 +18,7 @@ import { BoxSummary } from '../api/models';
         <div class="muted">
           {{ box().location_path || 'No location set' }}@if (box().position !== null) { · slot {{ box().grid_ref ?? box().position }}}
         </div>
-        @if (box().matched_items?.length) {
-          <div>Contains: {{ box().matched_items!.join(', ') }}</div>
-        } @else if (box().description) {
+        @if (box().description) {
           <div class="muted desc">{{ box().description }}</div>
         }
       </div>

@@ -12,6 +12,12 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PYTHONUNBUFFERED=1 \
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
+
+# The search model is baked into the image, so the container never needs the internet.
+ENV SEARCH_MODEL=BAAI/bge-small-en-v1.5 SEARCH_MODEL_DIR=/opt/search-model
+RUN python -c "import os; from fastembed import TextEmbedding; TextEmbedding(os.environ['SEARCH_MODEL'], cache_dir=os.environ['SEARCH_MODEL_DIR'])" \
+ && chmod -R a+rX /opt/search-model
+ENV HF_HUB_OFFLINE=1
 COPY . .
 
 RUN useradd --uid 1000 --create-home app && mkdir -p /data /static && chown app:app /data /static

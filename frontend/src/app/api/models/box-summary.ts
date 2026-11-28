@@ -13,7 +13,6 @@ export interface BoxSummary {
   last_verified_at: (string | null);
   location_id: (number | null);
   location_path: string;
-  matched_items?: Array<string>;
   name: string;
   photo_count: number;
   position: (number | null);

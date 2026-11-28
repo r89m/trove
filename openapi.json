@@ -272,64 +272,6 @@
         ]
       }
     },
-    "/api/locations/search": {
-      "get": {
-        "operationId": "search_locations",
-        "summary": "Search Locations",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "q",
-            "schema": {
-              "title": "Q",
-              "type": "string"
-            },
-            "required": true
-          },
-          {
-            "in": "query",
-            "name": "location_id",
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Location Id"
-            },
-            "required": false
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/LocationMatch"
-                  },
-                  "title": "Response",
-                  "type": "array"
-                }
-              }
-            }
-          }
-        },
-        "description": "Locations whose name or own contents match `q`, e.g. the fixed drawer holding the scissors.",
-        "tags": [
-          "locations"
-        ],
-        "security": [
-          {
-            "SessionAuth": []
-          }
-        ]
-      }
-    },
     "/api/locations/{location_id}": {
       "put": {
         "operationId": "update_location",
@@ -414,16 +356,6 @@
         "parameters": [
           {
             "in": "query",
-            "name": "q",
-            "schema": {
-              "default": "",
-              "title": "Q",
-              "type": "string"
-            },
-            "required": false
-          },
-          {
-            "in": "query",
             "name": "location_id",
             "schema": {
               "anyOf": [
@@ -455,7 +387,7 @@
             }
           }
         },
-        "description": "List boxes. `q` searches names, descriptions, codes, contents and location names.",
+        "description": "List boxes, by name; with `location_id`, those in that location or anywhere below it.",
         "tags": [
           "boxes"
         ],
@@ -494,6 +426,64 @@
           },
           "required": true
         },
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/search": {
+      "get": {
+        "operationId": "search",
+        "summary": "Search",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "title": "Q",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "location_id",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Location Id"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SearchHit"
+                  },
+                  "title": "Response",
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "description": "Boxes and locations whose names, descriptions, codes or contents match `q`.\n\nWords match as typed, by prefix (\"sciss\") and by stem (\"screws\" for \"screw\"), and the matches\ncome first, best first. Then come up to a few `related` ones found by meaning (\"shears\" for\n\"scissors\") when the search model is available. With `location_id`, only that location and\nwhat is inside it are searched.",
+        "tags": [
+          "search"
+        ],
         "security": [
           {
             "SessionAuth": []
@@ -1752,78 +1742,6 @@
         "title": "SlotPositionIn",
         "type": "object"
       },
-      "LocationMatch": {
-        "properties": {
-          "code": {
-            "title": "Code",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/Kind"
-          },
-          "path": {
-            "title": "Path",
-            "type": "string"
-          },
-          "position": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Position"
-          },
-          "grid_ref": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The slot as a grid cell, e.g. \"B2\", when the parent has a grid and it is placed",
-            "title": "Grid Ref"
-          },
-          "cover_photo_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cover Photo Url"
-          },
-          "matched_items": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Matched Items",
-            "type": "array"
-          }
-        },
-        "required": [
-          "code",
-          "name",
-          "kind",
-          "path",
-          "position",
-          "grid_ref",
-          "cover_photo_url",
-          "matched_items"
-        ],
-        "title": "LocationMatch",
-        "type": "object"
-      },
       "BoxSummary": {
         "properties": {
           "code": {
@@ -1890,14 +1808,6 @@
               }
             ],
             "title": "Cover Photo Url"
-          },
-          "matched_items": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "title": "Matched Items",
-            "type": "array"
           },
           "last_verified_at": {
             "anyOf": [
@@ -2159,6 +2069,108 @@
           "name"
         ],
         "title": "BoxIn",
+        "type": "object"
+      },
+      "SearchHit": {
+        "description": "A box or location found by a search, with the contents that matched.",
+        "properties": {
+          "type": {
+            "enum": [
+              "location",
+              "box"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Kind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a location"
+          },
+          "location_path": {
+            "description": "Where it is: the path of the location it is in, or empty",
+            "title": "Location Path",
+            "type": "string"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position"
+          },
+          "grid_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The slot as a grid cell, e.g. \"B2\", when the parent has a grid and it is placed",
+            "title": "Grid Ref"
+          },
+          "cover_photo_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Photo Url"
+          },
+          "matched_items": {
+            "description": "Its contents that matched",
+            "items": {
+              "type": "string"
+            },
+            "title": "Matched Items",
+            "type": "array"
+          },
+          "related": {
+            "description": "Found by meaning, not by the words typed, e.g. shears for scissors",
+            "title": "Related",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "type",
+          "code",
+          "name",
+          "description",
+          "location_path",
+          "position",
+          "grid_ref",
+          "cover_photo_url",
+          "matched_items",
+          "related"
+        ],
+        "title": "SearchHit",
         "type": "object"
       },
       "BoxPatch": {

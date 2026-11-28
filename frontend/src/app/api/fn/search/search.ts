@@ -7,15 +7,15 @@ import { filter, map } from 'rxjs/operators';
 import { StrictHttpResponse } from '../../strict-http-response';
 import { RequestBuilder } from '../../request-builder';
 
-import { LocationMatch } from '../../models/location-match';
+import { SearchHit } from '../../models/search-hit';
 
-export interface SearchLocations$Params {
+export interface Search$Params {
   q: string;
   location_id?: (number | null);
 }
 
-export function searchLocations(http: HttpClient, rootUrl: string, params: SearchLocations$Params, context?: HttpContext): Observable<StrictHttpResponse<Array<LocationMatch>>> {
-  const rb = new RequestBuilder(rootUrl, searchLocations.PATH, 'get');
+export function search(http: HttpClient, rootUrl: string, params: Search$Params, context?: HttpContext): Observable<StrictHttpResponse<Array<SearchHit>>> {
+  const rb = new RequestBuilder(rootUrl, search.PATH, 'get');
   if (params) {
     rb.query('q', params.q, {});
     rb.query('location_id', params.location_id, {});
@@ -26,9 +26,9 @@ export function searchLocations(http: HttpClient, rootUrl: string, params: Searc
   ).pipe(
     filter((r: any): r is HttpResponse<any> => r instanceof HttpResponse),
     map((r: HttpResponse<any>) => {
-      return r as StrictHttpResponse<Array<LocationMatch>>;
+      return r as StrictHttpResponse<Array<SearchHit>>;
     })
   );
 }
 
-searchLocations.PATH = '/api/locations/search';
+search.PATH = '/api/search';

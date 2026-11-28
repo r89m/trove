@@ -1,16 +1,19 @@
 import json
+import re
 import tempfile
-from io import BytesIO
+from io import BytesIO, StringIO
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import Client, TestCase, override_settings
 from PIL import Image
 
+from . import search
 from .labels import box_label, location_label, render_label_html
 from .management.commands.seed_label_templates import TEMPLATES
-from .models import Box, Item, LabelTemplate, Location, Photo, ShareLink, grid_cell, grid_ref, things_behind
+from .models import Box, Embedding, Item, LabelTemplate, Location, Photo, ShareLink, grid_cell, grid_ref, things_behind
 
 
 def post(client, url, data=None):
@@ -53,7 +56,7 @@ class ApiTests(TestCase):
         post(self.client, f"/api/boxes/{code}/items", {"name": "Scissors"})
         post(self.client, "/api/boxes", {"name": "Cables"})
 
-        found = self.client.get("/api/boxes?q=scissors").json()
+        found = self.client.get("/api/search?q=scissors").json()
         self.assertEqual([b["code"] for b in found], [code])
         self.assertEqual(found[0]["matched_items"], ["Scissors"])
 
@@ -173,14 +176,16 @@ class LocationContentsTests(TestCase):
         box = Box.objects.create(name="Craft box", location=self.unit)
         Item.objects.create(box=box, name="Big scissors")
 
-        found = self.client.get("/api/locations/search?q=scissor").json()
+        found = self.client.get("/api/search?q=scissor").json()
         self.assertEqual(
-            [(l["path"], l["matched_items"]) for l in found],
-            [("Desk unit › Drawer 2", ["Scissors"]), ("Desk unit › Scissor rack", [])],
+            sorted((l["type"], l["name"], l["location_path"], l["matched_items"]) for l in found),
+            [
+                ("box", "Craft box", "Desk unit", ["Big scissors"]),
+                ("location", "Drawer 2", "Desk unit", ["Scissors"]),
+                ("location", "Scissor rack", "Desk unit", []),
+            ],
         )
-        # Boxes are still found by list_boxes, not here.
-        self.assertEqual([b["code"] for b in self.client.get("/api/boxes?q=scissors").json()], [box.code])
-        self.assertEqual(self.client.get("/api/locations/search?q=%20").json(), [])
+        self.assertEqual(self.client.get("/api/search?q=%20").json(), [])
 
     def test_overview_lists_slots_in_physical_order(self):
         Location.objects.create(name="Drawer 1", kind="drawer", parent=self.unit, position=1)
@@ -404,8 +409,8 @@ class GridTests(TestCase):
         self.assertEqual([c["grid_ref"] for c in detail["cells"][:7]], ["A1", "B1", "C1", "D1", "E1", "A2", "B2"])
         self.assertEqual(detail["cells"][6]["position"], 7)
         self.assertEqual(self.client.get(f"/api/boxes/{box.code}").json()["grid_ref"], "B2")
-        self.assertEqual(self.client.get("/api/boxes?q=fuses").json()[0]["grid_ref"], "B2")
-        found = self.client.get("/api/locations/search?q=fixed").json()[0]
+        self.assertEqual(self.client.get("/api/search?q=fuses").json()[0]["grid_ref"], "B2")
+        found = self.client.get("/api/search?q=fixed").json()[0]
         self.assertEqual((found["position"], found["grid_ref"]), (25, "E5"))
         listed = {l["name"]: l for l in self.client.get("/api/locations").json()}
         self.assertEqual(listed["Fixed"]["grid_ref"], "E5")
@@ -593,3 +598,197 @@ class GridLabelTests(TestCase):
                 self.assertIn('class="n">C3<', render_label_html(template, [gridded]).replace(' long"', '"'))
                 self.assertIn('class="n">13<', render_label_html(template, [plain]).replace("n long", "n"))
                 self.assertNotRegex(render_label_html(template, [unplaced]), r'class="n( long)?"')
+
+
+# ---------------------------------------------------------------- search
+
+# Words the fake model treats as meaning the same thing; any other word is its own meaning.
+SYNONYMS = [{"scissors", "shears"}, {"plasters", "bandages"}, {"torch", "flashlight"}]
+
+
+class FakeEmbedder:
+    """Deterministic stand-in for the search model: a dimension per meaning, summed over the words."""
+
+    name = "fake"
+    loads = 0
+
+    def __init__(self):
+        FakeEmbedder.loads += 1
+
+    def embed(self, texts):
+        import zlib
+
+        import numpy as np
+
+        vectors = np.zeros((len(texts), 256), dtype=np.float32)
+        for row, text in enumerate(texts):
+            for word in re.findall(r"[a-z]+", text.lower()):
+                group = next((min(g) for g in SYNONYMS if word in g), None)
+                # A known word outweighs the rest, as "shears" does in "pinking shears".
+                vectors[row, zlib.crc32((group or word).encode()) % 256] += 3 if group else 1
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        return vectors / np.where(norms == 0, 1, norms)
+
+
+class BrokenEmbedder:
+    def __init__(self):
+        raise OSError("model files missing")
+
+
+@override_settings(SEARCH_EMBEDDER="inventory.tests.FakeEmbedder")
+class SearchTests(TestCase):
+    def setUp(self):
+        search._embedders.clear()
+        search._vectors.clear()
+        self.client = Client()
+        get_user_model().objects.create_user("sam", password="correct horse battery")
+        self.client.login(username="sam", password="correct horse battery")
+        self.garage = Location.objects.create(name="Garage")
+        self.shelf = Location.objects.create(name="Shelf", kind="shelf", parent=self.garage)
+        self.loft = Location.objects.create(name="Loft")
+        self.tools = Box.objects.create(name="Tools", description="Hand tools", location=self.shelf)
+        Item.objects.create(box=self.tools, name="Wood screws")
+        Item.objects.create(box=self.tools, name="Screwdriver set")
+        self.craft = Box.objects.create(name="Craft supplies", location=self.loft)
+        Item.objects.create(box=self.craft, name="Pinking shears")
+        Item.objects.create(box=self.craft, name="Glue")
+
+    def found(self, q, **params):
+        r = self.client.get("/api/search", {"q": q, **params})
+        self.assertEqual(r.status_code, 200, r.content)
+        return [(h["name"], h["matched_items"], h["related"]) for h in r.json()]
+
+    def test_words_match_by_stem_and_prefix(self):
+        self.assertEqual(self.found("screw"), [("Tools", ["Screwdriver set", "Wood screws"], False)])
+        self.assertEqual(self.found("screws")[0][:2], ("Tools", ["Screwdriver set", "Wood screws"]))
+        # Half-typed words, including ones the stemmer would cut differently.
+        self.assertEqual(self.found("scr")[0][0], "Tools")
+        Box.objects.create(name="Christmas decorations")
+        self.assertEqual(self.found("decorat")[0][0], "Christmas decorations")
+        self.assertEqual(self.found("decoration")[0][0], "Christmas decorations")
+
+    def test_every_word_must_match_the_box_its_contents_or_where_it_is(self):
+        self.assertEqual(self.found("glue pinking"), [("Craft supplies", ["Glue", "Pinking shears"], False)])
+        self.assertEqual(self.found("garage screwdriver"), [("Tools", ["Screwdriver set"], False)])
+        self.assertEqual(self.found("loft screwdriver"), [])
+        # The location itself is found by its name; boxes in it are not results of their own.
+        self.assertEqual(self.found("garage"), [("Garage", [], False)])
+
+    def test_special_characters_never_break_the_query(self):
+        for q in ['"', "'", '"screw', "screw*", "NEAR(a b)", "a AND OR NOT", "(", ")", "^", ":", "-", "+",
+                  "col:screw", "screw -wood", "{name}", "%", "_", "\\", "; DROP TABLE inventory_box", "日本"]:
+            with self.subTest(q=q):
+                r = self.client.get("/api/search", {"q": q})
+                self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(self.found('"screw*')[0][0], "Tools")
+        self.assertEqual(self.found("wood-screws")[0][0], "Tools")
+        self.assertEqual(Box.objects.count(), 2)
+
+    def test_exact_code_comes_first(self):
+        other = Box.objects.create(name="Screws spare")
+        self.assertEqual(self.found(self.tools.code.lower())[0][0], "Tools")
+        self.assertEqual(self.found(other.code)[0][0], "Screws spare")
+        self.assertEqual(self.found(self.loft.code)[0][0], "Loft")
+
+    def test_index_follows_create_update_and_delete(self):
+        # Through the ORM, as Django admin does, as well as through the API.
+        item = Item.objects.create(location=self.loft, name="Hacksaw")
+        self.assertEqual(self.found("hacksaw"), [("Loft", ["Hacksaw"], False)])
+        item.name = "Tenon saw"
+        item.save()
+        self.assertEqual(self.found("hacksaw"), [])
+        self.assertEqual(self.found("tenon"), [("Loft", ["Tenon saw"], False)])
+        item.delete()
+        self.assertEqual(self.found("tenon"), [])
+
+        patch(self.client, f"/api/boxes/{self.craft.code}", {"name": "Art supplies"})
+        self.assertEqual(self.found("craft"), [])
+        self.assertEqual(self.found("art")[0][0], "Art supplies")
+        Box.objects.filter(pk=self.craft.pk).update(description="Paints and brushes")
+        self.assertEqual(self.found("brushes")[0][0], "Art supplies")
+        self.client.delete(f"/api/boxes/{self.craft.code}")
+        self.assertEqual(self.found("art"), [])
+        self.assertEqual(self.found("pinking"), [])  # its contents went with it
+
+        self.client.put(f"/api/locations/{self.loft.id}", json.dumps({"name": "Attic"}), content_type="application/json")
+        self.assertEqual(self.found("loft"), [])
+        self.assertEqual(self.found("attic")[0][0], "Attic")
+        self.client.delete(f"/api/locations/{self.loft.id}")
+        self.assertEqual(self.found("attic"), [])
+
+    def test_hits_say_where_they_are_and_what_matched(self):
+        Item.objects.create(location=self.shelf, name="Spare screws", notes="M4")
+        r = self.client.get("/api/search", {"q": "screws"}).json()
+        by_name = {h["name"]: h for h in r}
+        self.assertEqual(by_name["Tools"]["type"], "box")
+        self.assertEqual(by_name["Tools"]["location_path"], "Garage › Shelf")
+        self.assertEqual(by_name["Shelf"]["type"], "location")
+        self.assertEqual(by_name["Shelf"]["kind"], "shelf")
+        self.assertEqual(by_name["Shelf"]["location_path"], "Garage")
+        self.assertEqual(by_name["Shelf"]["matched_items"], ["Spare screws"])
+        self.assertEqual(self.found("m4"), [("Shelf", ["Spare screws"], False)])  # notes are searched too
+
+    def test_location_filter(self):
+        self.assertEqual(self.found("screw", location_id=self.garage.id)[0][0], "Tools")
+        self.assertEqual(self.found("screw", location_id=self.loft.id), [])
+        self.assertEqual(self.found("shelf", location_id=self.garage.id)[0][0], "Shelf")
+        self.assertEqual(self.client.get("/api/search", {"q": "x", "location_id": 9999}).status_code, 404)
+
+    def test_related_results_come_after_keyword_ones(self):
+        Item.objects.create(location=self.garage, name="Scissors")
+        Box.objects.create(name="First aid", location=self.loft).items.create(name="Bandages")
+        self.assertEqual(
+            self.found("scissors"),
+            [("Garage", ["Scissors"], False), ("Craft supplies", ["Pinking shears"], True)],
+        )
+        self.assertEqual(self.found("plasters"), [("First aid", ["Bandages"], True)])
+        self.assertEqual(self.found("plasters", location_id=self.garage.id), [])
+        self.assertEqual(self.found("goldfish"), [])
+        self.assertEqual(Embedding.objects.count(), Box.objects.count() + Location.objects.count() + Item.objects.count())
+
+    def test_related_results_follow_edits(self):
+        self.assertEqual(self.found("flashlight"), [])
+        item = Item.objects.create(box=self.tools, name="Head torch")
+        self.assertEqual(self.found("flashlight"), [("Tools", ["Head torch"], True)])
+        item.name = "Head lamp"
+        item.save()
+        self.assertFalse(Embedding.objects.filter(kind="item", object_id=item.pk).exists())  # dropped on save
+        self.assertEqual(self.found("flashlight"), [])
+        item.delete()
+        self.assertFalse(Embedding.objects.filter(kind="item", object_id=item.pk).exists())
+
+    def test_related_results_are_capped(self):
+        for n in range(search.RELATED_LIMIT + 3):
+            Box.objects.create(name=f"Box {n}").items.create(name="Shears")
+        self.assertEqual(len(self.found("scissors")), search.RELATED_LIMIT)
+
+    @override_settings(SEARCH_EMBEDDER="inventory.tests.BrokenEmbedder")
+    def test_keyword_only_without_the_model(self):
+        with self.assertLogs("inventory.search", "WARNING"):
+            self.assertEqual(self.found("shears"), [("Craft supplies", ["Pinking shears"], False)])
+        self.assertEqual(self.found("scissors"), [])
+        self.assertFalse(Embedding.objects.exists())
+
+    @override_settings(SEARCH_EMBEDDER="")
+    def test_keyword_only_when_switched_off(self):
+        self.assertEqual(self.found("scissors"), [])
+        self.assertEqual(self.found("pinking")[0][0], "Craft supplies")
+
+    def test_model_loads_once_and_rebuild_command_is_idempotent(self):
+        FakeEmbedder.loads = 0
+        self.found("scissors")
+        self.found("glue")
+        self.assertEqual(FakeEmbedder.loads, 1)
+        out = StringIO()
+        call_command("rebuild_search_index", stdout=out)
+        self.assertIn("embedded 0 new or changed texts", out.getvalue())
+        # Losing the index and the vectors (or the triggers, which SQLite drops when a
+        # migration rebuilds a table) is put right by running it again.
+        Embedding.objects.all().delete()
+        search.uninstall()
+        call_command("rebuild_search_index", stdout=out)
+        call_command("rebuild_search_index", stdout=out)
+        self.assertEqual(self.found("screw")[0][0], "Tools")
+        Item.objects.create(location=self.loft, name="Hacksaw")
+        self.assertEqual(self.found("hacksaw")[0][0], "Loft")
+        self.assertEqual(Embedding.objects.count(), Box.objects.count() + Location.objects.count() + Item.objects.count())

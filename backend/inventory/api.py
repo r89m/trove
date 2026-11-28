@@ -9,7 +9,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
-from django.db.models import Prefetch, ProtectedError, Q
+from django.db.models import ProtectedError
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -35,6 +35,7 @@ from .models import (
     things_behind,
     things_in_front,
 )
+from .search import search as find
 from .views import serve_protected
 
 MAX_PHOTO_PX = 2000
@@ -166,15 +167,20 @@ class SlotPositionIn(Schema):
     position: int | None = Field(None, ge=1)
 
 
-class LocationMatch(Schema):
+class SearchHit(Schema):
+    """A box or location found by a search, with the contents that matched."""
+
+    type: Literal["location", "box"]
     code: str
     name: str
-    kind: Location.Kind
-    path: str
+    description: str
+    kind: Location.Kind | None = Field(None, description="For a location")
+    location_path: str = Field(description="Where it is: the path of the location it is in, or empty")
     position: int | None
     grid_ref: str | None = Field(description=GRID_REF_DESCRIPTION)
     cover_photo_url: str | None
-    matched_items: list[str]
+    matched_items: list[str] = Field(description="Its contents that matched")
+    related: bool = Field(description="Found by meaning, not by the words typed, e.g. shears for scissors")
 
 
 class MoveOut(Schema):
@@ -198,7 +204,6 @@ class BoxSummary(Schema):
     grid_ref: str | None = Field(description=GRID_REF_DESCRIPTION)
     photo_count: int
     cover_photo_url: str | None
-    matched_items: list[str] = []
     last_verified_at: datetime | None
 
     @staticmethod
@@ -217,10 +222,6 @@ class BoxSummary(Schema):
     def resolve_cover_photo_url(obj) -> str | None:
         photos = list(obj.photos.all())
         return f"/api/photos/{photos[0].id}/file" if photos else None
-
-    @staticmethod
-    def resolve_matched_items(obj) -> list[str]:
-        return getattr(obj, "matched_items", [])
 
 
 class SlotRef(Schema):
@@ -490,37 +491,6 @@ def set_slot_positions(request, code: str, data: list[SlotPositionIn]):
     return _location_detail(location)
 
 
-@api.get("/locations/search", response=list[LocationMatch], tags=["locations"])
-def search_locations(request, q: str, location_id: int | None = None):
-    """Locations whose name or own contents match `q`, e.g. the fixed drawer holding the scissors."""
-    q = q.strip()
-    if not q:
-        return []
-    locations = Location.objects.select_related("parent__parent__parent").prefetch_related(
-        Prefetch("items", queryset=Item.objects.filter(name__icontains=q), to_attr="matching"), "photos"
-    )
-    if location_id is not None:
-        locations = locations.filter(pk__in=get_object_or_404(Location, pk=location_id).descendant_ids())
-    found = list(
-        locations.filter(Q(name__icontains=q) | Q(code__iexact=q) | Q(items__name__icontains=q)).distinct()
-    )
-    results = [
-        {
-            "code": l.code,
-            "name": l.name,
-            "kind": l.kind,
-            "path": l.path,
-            "position": l.position,
-            "grid_ref": l.parent.grid_ref(l.position) if l.parent else None,
-            "cover_photo_url": _cover_url(l.photos.all()),
-            "matched_items": [i.name for i in l.matching],
-        }
-        for l in found
-    ]
-    results.sort(key=lambda r: (not r["matched_items"], r["path"].lower()))
-    return results
-
-
 def _check_slot(parent: Location | None, position: int | None) -> None:
     """A slot in a grid has to be one of its cells."""
     if parent is not None and position is not None and parent.has_grid and position > parent.cell_count:
@@ -612,31 +582,58 @@ def _box(code: str) -> Box:
 
 
 @api.get("/boxes", response=list[BoxSummary], tags=["boxes"])
-def list_boxes(request, q: str = "", location_id: int | None = None):
-    """List boxes. `q` searches names, descriptions, codes, contents and location names."""
+def list_boxes(request, location_id: int | None = None):
+    """List boxes, by name; with `location_id`, those in that location or anywhere below it."""
     boxes = _boxes()
     if location_id is not None:
         location = get_object_or_404(Location, pk=location_id)
         boxes = boxes.filter(location_id__in=location.descendant_ids())
-    q = q.strip()
-    if not q:
-        return boxes
-    boxes = list(
-        boxes.filter(
-            Q(name__icontains=q)
-            | Q(description__icontains=q)
-            | Q(code__iexact=q)
-            | Q(items__name__icontains=q)
-            | Q(location__name__icontains=q)
-        )
-        .distinct()
-        .prefetch_related("items")
-    )
-    for box in boxes:
-        box.matched_items = [i.name for i in box.items.all() if q.lower() in i.name.lower()]
-    # Boxes that actually contain a matching item are the most useful answer to "where is my X".
-    boxes.sort(key=lambda b: (not b.matched_items, b.name.lower()))
     return boxes
+
+
+# ---------------------------------------------------------------- search
+
+
+@api.get("/search", response=list[SearchHit], tags=["search"])
+def search(request, q: str, location_id: int | None = None):
+    """Boxes and locations whose names, descriptions, codes or contents match `q`.
+
+    Words match as typed, by prefix ("sciss") and by stem ("screws" for "screw"), and the matches
+    come first, best first. Then come up to a few `related` ones found by meaning ("shears" for
+    "scissors") when the search model is available. With `location_id`, only that location and
+    what is inside it are searched.
+    """
+    within = set(get_object_or_404(Location, pk=location_id).descendant_ids()) if location_id is not None else None
+    hits = find(q, within)
+    boxes = _boxes().in_bulk([h.pk for h in hits if h.type == "box"])
+    locations = (
+        Location.objects.select_related("parent__parent__parent")
+        .prefetch_related("photos")
+        .in_bulk([h.pk for h in hits if h.type == "location"])
+    )
+    names = dict(Item.objects.filter(pk__in={i for h in hits for i in h.item_ids}).values_list("pk", "name"))
+    results = []
+    for hit in hits:
+        thing = boxes.get(hit.pk) if hit.type == "box" else locations.get(hit.pk)
+        if thing is None:
+            continue
+        place = thing.location if hit.type == "box" else thing.parent
+        results.append(
+            {
+                "type": hit.type,
+                "code": thing.code,
+                "name": thing.name,
+                "description": getattr(thing, "description", ""),
+                "kind": thing.kind if hit.type == "location" else None,
+                "location_path": place.path if place else "",
+                "position": thing.position,
+                "grid_ref": place.grid_ref(thing.position) if place else None,
+                "cover_photo_url": _cover_url(thing.photos.all()),
+                "matched_items": sorted((names[i] for i in hit.item_ids if i in names), key=str.lower),
+                "related": hit.related,
+            }
+        )
+    return results
 
 
 NO_SLOT_WITHOUT_LOCATION = "Give the box a location before giving it a slot"

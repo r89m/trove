@@ -300,6 +300,23 @@ class Item(models.Model):
         return self.name
 
 
+class Embedding(models.Model):
+    """The search model's vector for one box, location or item's text (see inventory.search).
+
+    SQL triggers delete it when that text changes or the thing is deleted; the next search or
+    `manage.py rebuild_search_index` makes a new one.
+    """
+
+    kind = models.CharField(max_length=10)  # "box", "location" or "item"
+    object_id = models.BigIntegerField()
+    text = models.TextField()
+    model = models.CharField(max_length=100)
+    vector = models.BinaryField()  # float32, normalised
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["kind", "object_id"], name="embedding_one_per_object")]
+
+
 class Photo(models.Model):
     box = models.ForeignKey(Box, null=True, blank=True, on_delete=models.CASCADE, related_name="photos")
     location = models.ForeignKey(

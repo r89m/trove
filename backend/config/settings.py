@@ -1,5 +1,6 @@
 """Settings for the storage manager. Everything deployment-specific comes from the environment."""
 import os
+import sys
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -94,3 +95,17 @@ STATIC_URL = "static/"
 STATIC_ROOT = Path(os.environ.get("STATIC_ROOT", BASE_DIR / "staticfiles"))
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 DATA_UPLOAD_MAX_MEMORY_SIZE = 30 * 1024 * 1024
+
+# Search by meaning uses a small local model (see inventory/search.py). The Docker image downloads
+# it at build time into SEARCH_MODEL_DIR; without it, search is keyword-only. Tests never load it.
+TESTING = sys.argv[1:2] == ["test"]
+SEARCH_EMBEDDER = os.environ.get("SEARCH_EMBEDDER", "" if TESTING else "inventory.search.FastEmbedEmbedder")
+SEARCH_MODEL = os.environ.get("SEARCH_MODEL", "BAAI/bge-small-en-v1.5")
+SEARCH_MODEL_DIR = os.environ.get("SEARCH_MODEL_DIR", str(BASE_DIR / "models"))
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "loggers": {"inventory": {"handlers": ["console"], "level": "WARNING" if TESTING else "INFO"}},
+}

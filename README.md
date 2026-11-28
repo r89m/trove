@@ -33,6 +33,24 @@ After changing the API, regenerate the schema and the Angular client:
 
 Tests: `cd backend && DEBUG=1 uv run python manage.py test`
 
+## Search
+
+The home page searches box names, descriptions and codes, location names, and every contents
+list, and says which items matched. Words match by prefix and by stem ("sciss", "screws" for
+"screw"; SQLite FTS5, kept in step by triggers). After those come up to five **Related** results
+found by meaning ("scissors" finds a box holding shears), from a small embedding model
+(`BAAI/bge-small-en-v1.5` via fastembed/ONNX, CPU only) that is baked into the `api` image and
+runs locally; nothing leaves the server. Related results need a cosine similarity of at least 0.73
+(`RELATED_THRESHOLD` in `backend/inventory/search.py`), tuned on a household test set so that unrelated
+searches show none. Close synonyms work well; broad category words ("first aid" for plasters) mostly
+do not, so a contents list is still worth keeping.
+
+`manage.py rebuild_search_index` (run on every start) rebuilds the index and embeds anything new.
+Without the model (e.g. in development, or `SEARCH_EMBEDDER=""`) search is keyword-only. To try
+related results locally, download the model once into `backend/models/`:
+
+    cd backend && uv run python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='models')"
+
 ## Slots, grids and depth
 
 Everything directly inside a location (child locations and boxes) can have a numbered slot,

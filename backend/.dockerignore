@@ -2,3 +2,4 @@
 data
 staticfiles
 __pycache__
+models

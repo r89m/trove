@@ -10,14 +10,12 @@ import { RequestBuilder } from '../../request-builder';
 import { BoxSummary } from '../../models/box-summary';
 
 export interface ListBoxes$Params {
-  q?: string;
   location_id?: (number | null);
 }
 
 export function listBoxes(http: HttpClient, rootUrl: string, params?: ListBoxes$Params, context?: HttpContext): Observable<StrictHttpResponse<Array<BoxSummary>>> {
   const rb = new RequestBuilder(rootUrl, listBoxes.PATH, 'get');
   if (params) {
-    rb.query('q', params.q, {});
     rb.query('location_id', params.location_id, {});
   }
 
