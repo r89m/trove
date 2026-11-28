@@ -56,25 +56,32 @@ STRIP_CSS = """.label { border-bottom: 0.2mm dashed #888; }
 .strip .slot { position: absolute; left: 46mm; right: 5mm; bottom: 6mm; height: 5mm; font-size: 9.5pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .strip .code { position: absolute; left: 5mm; width: 36mm; bottom: 2.5mm; text-align: center; font-size: 10pt; letter-spacing: 1.5pt; font-family: "DejaVu Sans Mono", monospace; }"""
 
-SQUARE_HTML = """<div class="sq{% if behind %} has-behind{% endif %}">
+# A 29-module QR (every URL this app prints) at 28 mm has 0.97 mm modules, so the four-module
+# quiet zone it needs is 3.9 mm. The QR keeps that clear of the badge, the text and the cut lines
+# (including the neighbouring labels' lines on its top and left edges); the badge sits in the
+# column beside it, and the QR is centred when there is no badge.
+SQUARE_HTML = """<div class="sq{% if position %} has-slot{% endif %}{% if behind %} has-behind{% endif %}">
   {% if position %}<div class="n{% if position|length > 2 %} long{% endif %}">{{ position }}</div>{% endif %}
   <img class="qr" src="{{ qr }}">
-  <div class="name">{{ name }}</div>
-  {% if behind %}<div class="behind">Behind: {{ behind }}</div>{% endif %}
-  {% if position %}<div class="place">{{ position_in }}</div>{% endif %}
-  <div class="code">{{ code }}</div>
+  <div class="info">
+    <div class="name">{{ name }}</div>
+    {% if behind %}<div class="behind">Behind: {{ behind }}</div>{% endif %}
+    {% if position %}<div class="place">{{ position_in }}</div>{% endif %}
+    <div class="code">{{ code }}</div>
+  </div>
 </div>"""
 
 SQUARE_CSS = """.label { border-right: 0.2mm dashed #888; border-bottom: 0.2mm dashed #888; }
-.sq { padding: 3mm; text-align: center; height: 100%; }
-.sq .qr { width: 28mm; height: 28mm; }
-.sq .name { font-size: 9pt; font-weight: bold; line-height: 1.1; max-height: 7mm; overflow: hidden; margin-top: 1mm; }
-.sq .n { position: absolute; left: 1.5mm; top: 1.5mm; min-width: 8mm; height: 8mm; padding: 0 0.5mm; border: 0.4mm solid #000; border-radius: 1.2mm; font-size: 13pt; font-weight: bold; line-height: 7.2mm; text-align: center; }
-.sq .n.long { font-size: 10pt; }
-.sq.has-behind .name { max-height: 3.6mm; white-space: nowrap; text-overflow: ellipsis; }
-.sq .behind { position: absolute; left: 2mm; right: 2mm; bottom: 8.8mm; height: 3mm; line-height: 3mm; font-size: 6pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sq .place { position: absolute; left: 2mm; right: 2mm; bottom: 5.6mm; height: 3mm; line-height: 3mm; font-size: 6.5pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sq .code { position: absolute; left: 0; right: 0; bottom: 2mm; font-size: 8pt; letter-spacing: 1pt; font-family: "DejaVu Sans Mono", monospace; }"""
+.sq { height: 100%; text-align: center; }
+.sq .qr { position: absolute; top: 3.9mm; left: 11mm; width: 28mm; height: 28mm; }
+.sq.has-slot .qr { left: 17.9mm; }
+.sq .n { position: absolute; left: 2.5mm; top: 3.9mm; width: 11mm; height: 11mm; border: 0.5mm solid #000; border-radius: 1.6mm; font-size: 17pt; font-weight: bold; line-height: 10mm; white-space: nowrap; overflow: hidden; }
+.sq .n.long { font-size: 12pt; }
+.sq .info { position: absolute; left: 2.5mm; right: 2.5mm; top: 42.6mm; transform: translateY(-50%); }
+.sq .name { font-size: 9pt; font-weight: bold; line-height: 3.4mm; max-height: 6.8mm; overflow: hidden; line-clamp: 2; }
+.sq.has-behind .name { max-height: 3.4mm; white-space: nowrap; text-overflow: ellipsis; }
+.sq .behind, .sq .place { height: 3mm; line-height: 3mm; font-size: 6.5pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sq .code { height: 3.3mm; line-height: 3.3mm; font-size: 8pt; letter-spacing: 1pt; font-family: "DejaVu Sans Mono", monospace; }"""
 
 TEMPLATES = [
     ("100x150-full", "100×150 mm – one large label", 100, 150, 100, 150, FULL_HTML, FULL_CSS),
