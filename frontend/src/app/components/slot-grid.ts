@@ -1,3 +1,4 @@
+import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList, CdkDropListGroup } from '@angular/cdk/drag-drop';
 import { NgTemplateOutlet } from '@angular/common';
 import { Component, computed, input, output, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
@@ -13,58 +14,150 @@ interface Cell extends CellOut {
   slots: SlotOut[];
 }
 
+/** Where a drag starts or ends: a cell's position, or null for "Not placed". */
+type DropData = number | null;
+
 /**
  * What is inside a location with a grid, laid out cell by cell. Cell references come from the API.
- * Tapping an empty cell offers the things not yet placed; in Rearrange mode any cell can be
- * opened to move or take out what is in it.
+ * Tapping an empty cell offers the things not yet placed; in Rearrange mode things can be dragged
+ * between cells and "Not placed", and any cell can be opened to move or take out what is in it
+ * without dragging.
  */
 @Component({
   selector: 'app-slot-grid',
-  imports: [RouterLink, NgTemplateOutlet],
+  imports: [RouterLink, NgTemplateOutlet, CdkDrag, CdkDragHandle, CdkDropList, CdkDropListGroup],
   template: `
     <div class="row head">
       <p class="muted grow">
-        {{ arranging() ? 'Tap a cell to move or take out what is in it.' : 'Tap an empty cell to put something there.' }}
+        {{ arranging() ? 'Drag things between cells (on a phone, press and hold first), or tap a cell to move or take out what is in it.' : 'Tap an empty cell to put something there.' }}
         The cell is printed on each label.
       </p>
       <button (click)="arranging.set(!arranging()); picked.set(null)">{{ arranging() ? 'Done' : 'Rearrange' }}</button>
     </div>
 
-    <div class="scroll">
-      <div class="grid" [style.grid-template-columns]="'1.4em repeat(' + columns().length + ', minmax(52px, 1fr))'">
-        <span></span>
-        @for (c of columns(); track c) {
-          <span class="axis">{{ c }}</span>
-        }
-        @for (row of rows(); track $index) {
-          <span class="axis">{{ $index + 1 }}</span>
-          @for (cell of row; track cell.position) {
-            @if (arranging() || !cell.slots.length) {
-              <button class="cell" [class.empty]="!cell.slots.length" [class.shared]="cell.slots.length > 1" [class.picked]="picked() === cell.position"
-                [attr.aria-label]="cell.grid_ref + ': ' + (cell.slots.length ? names(cell.slots) : 'empty')"
-                (click)="picked.set(picked() === cell.position ? null : cell.position)">
-                <ng-container *ngTemplateOutlet="contents; context: { $implicit: cell, links: false }" />
-              </button>
-            } @else {
-              <div class="cell" [class.shared]="cell.slots.length > 1">
-                <ng-container *ngTemplateOutlet="contents; context: { $implicit: cell, links: true }" />
-              </div>
+    <div cdkDropListGroup>
+      <div class="scroll">
+        <div class="grid" [style.grid-template-columns]="'1.4em repeat(' + columns().length + ', minmax(52px, 1fr))'">
+          <span></span>
+          @for (c of columns(); track c) {
+            <span class="axis">{{ c }}</span>
+          }
+          @for (row of rows(); track $index) {
+            <span class="axis">{{ $index + 1 }}</span>
+            @for (cell of row; track cell.position) {
+              @if (arranging()) {
+                <!-- Dropping on an occupied cell swaps; the drag preview stands in for what moves. -->
+                <button class="cell arrange" cdkDropList cdkDropListSortingDisabled [cdkDropListData]="cell.position"
+                  [class.empty]="!cell.slots.length" [class.shared]="cell.slots.length > 1" [class.picked]="picked() === cell.position"
+                  [class.over]="over() === cell.position"
+                  [attr.aria-label]="cell.grid_ref + ': ' + (cell.slots.length ? names(cell.slots) : 'empty')"
+                  (cdkDropListEntered)="over.set(cell.position)" (cdkDropListExited)="leave(cell.position)"
+                  (cdkDropListDropped)="drop($event)" (click)="pick(cell.position, $event)">
+                  @for (s of cell.slots; track s.type + s.code) {
+                    <span class="thing" cdkDrag [cdkDragData]="s" [cdkDragStartDelay]="{ touch: 300, mouse: 0 }"
+                      (cdkDragStarted)="over.set(cell.position)" (cdkDragEnded)="dragEnded()">
+                      <span class="name">{{ s.name }}</span>
+                    </span>
+                  } @empty {
+                    <span class="ref">{{ cell.grid_ref }}</span>
+                  }
+                  @if (cell.behind.length) {
+                    <span class="behind" [title]="'Behind: ' + cell.behind.join(', ')">↳ {{ cell.behind.join(', ') }}</span>
+                  }
+                </button>
+              } @else if (!cell.slots.length) {
+                <button class="cell empty" [class.picked]="picked() === cell.position" [attr.aria-label]="cell.grid_ref + ': empty'"
+                  (click)="pick(cell.position)">
+                  <ng-container *ngTemplateOutlet="contents; context: { $implicit: cell }" />
+                </button>
+              } @else {
+                <div class="cell" [class.shared]="cell.slots.length > 1">
+                  <ng-container *ngTemplateOutlet="contents; context: { $implicit: cell }" />
+                </div>
+              }
             }
           }
-        }
+        </div>
       </div>
+
+      @if (pickedCell(); as cell) {
+        <div class="panel stack">
+          <div class="row">
+            <strong class="grow">Cell {{ cell.grid_ref }}</strong>
+            <button class="link" (click)="picked.set(null)">Close</button>
+          </div>
+          @if (cell.behind.length) {
+            <div class="muted">Behind it: {{ cell.behind.join(', ') }}</div>
+          }
+          @for (s of cell.slots; track s.type + s.code) {
+            <div class="row">
+              <a class="grow" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">{{ s.name }}</a>
+              <select class="move" [attr.aria-label]="'Move ' + s.name" (change)="moveTo(s, $event)">
+                <option value="" selected disabled>Move to…</option>
+                @for (c of location().cells; track c.position) {
+                  @if (c.position !== cell.position) { <option [value]="c.position">{{ optionText(c) }}</option> }
+                }
+              </select>
+              <button (click)="place.emit([{ slot: s, position: null }]); picked.set(null)">Take out</button>
+            </div>
+          }
+          @if (notPlaced().length) {
+            <div class="muted">{{ cell.slots.length ? 'Also put here:' : 'Put here:' }}</div>
+            <div class="row">
+              @for (s of notPlaced(); track s.type + s.code) {
+                <button (click)="place.emit([{ slot: s, position: cell.position }]); picked.set(null)">{{ s.name }}</button>
+              }
+            </div>
+          } @else if (!cell.slots.length) {
+            <div class="muted">Everything here already has a cell. Use Rearrange to move something into this one.</div>
+          }
+        </div>
+      }
+
+      @if (arranging()) {
+        <h2 class="unplaced">Not placed</h2>
+        <ul class="plain drop" cdkDropList cdkDropListSortingDisabled [cdkDropListData]="null" [class.over]="over() === null"
+          (cdkDropListEntered)="over.set(null)" (cdkDropListExited)="leave(null)" (cdkDropListDropped)="drop($event)">
+          @for (s of notPlaced(); track s.type + s.code) {
+            <li cdkDrag [cdkDragData]="s" (cdkDragStarted)="over.set(null)" (cdkDragEnded)="dragEnded()">
+              <span class="grip" cdkDragHandle aria-hidden="true" title="Drag into a cell">⠿</span>
+              <a class="grow" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">{{ s.name }}</a>
+              <span class="muted">{{ s.type === 'box' ? 'box' : s.kind }}</span>
+              <ng-container *ngTemplateOutlet="placeIn; context: { $implicit: s }" />
+            </li>
+          } @empty {
+            <li class="muted hint">Drag something here to take it out of the grid.</li>
+          }
+        </ul>
+      } @else if (notPlaced().length) {
+        <h2 class="unplaced">Not placed</h2>
+        <ul class="plain">
+          @for (s of notPlaced(); track s.type + s.code) {
+            <li>
+              <a class="grow" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">{{ s.name }}</a>
+              <span class="muted">{{ s.type === 'box' ? 'box' : s.kind }}</span>
+              <ng-container *ngTemplateOutlet="placeIn; context: { $implicit: s }" />
+            </li>
+          }
+        </ul>
+      }
     </div>
 
-    <ng-template #contents let-cell let-links="links">
-      @for (s of cell.slots; track s.type + s.code) {
-        @if (links) {
-          <a class="thing" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">
-            @if (s.cover_photo_url && cell.slots.length === 1) { <img [src]="s.cover_photo_url" alt="" loading="lazy" /> }
-            <span class="name">{{ s.name }}</span>
-          </a>
-        } @else {
-          <span class="thing"><span class="name">{{ s.name }}</span></span>
+    <ng-template #placeIn let-s>
+      <select class="move" [attr.aria-label]="'Place ' + s.name" (change)="moveTo(s, $event)">
+        <option value="" selected disabled>Place in…</option>
+        @for (c of location().cells; track c.position) {
+          <option [value]="c.position">{{ optionText(c) }}</option>
         }
+      </select>
+    </ng-template>
+
+    <ng-template #contents let-cell>
+      @for (s of cell.slots; track s.type + s.code) {
+        <a class="thing" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">
+          @if (s.cover_photo_url && cell.slots.length === 1) { <img [src]="s.cover_photo_url" alt="" loading="lazy" /> }
+          <span class="name">{{ s.name }}</span>
+        </a>
       } @empty {
         <span class="ref">{{ cell.grid_ref }}</span>
       }
@@ -72,58 +165,6 @@ interface Cell extends CellOut {
         <span class="behind" [title]="'Behind: ' + cell.behind.join(', ')">↳ {{ cell.behind.join(', ') }}</span>
       }
     </ng-template>
-
-    @if (pickedCell(); as cell) {
-      <div class="panel stack">
-        <div class="row">
-          <strong class="grow">Cell {{ cell.grid_ref }}</strong>
-          <button class="link" (click)="picked.set(null)">Close</button>
-        </div>
-        @if (cell.behind.length) {
-          <div class="muted">Behind it: {{ cell.behind.join(', ') }}</div>
-        }
-        @for (s of cell.slots; track s.type + s.code) {
-          <div class="row">
-            <a class="grow" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">{{ s.name }}</a>
-            <select class="move" [attr.aria-label]="'Move ' + s.name" (change)="moveTo(s, $event)">
-              <option value="" selected disabled>Move to…</option>
-              @for (c of location().cells; track c.position) {
-                @if (c.position !== cell.position) { <option [value]="c.position">{{ optionText(c) }}</option> }
-              }
-            </select>
-            <button (click)="place.emit({ slot: s, position: null }); picked.set(null)">Take out</button>
-          </div>
-        }
-        @if (notPlaced().length) {
-          <div class="muted">{{ cell.slots.length ? 'Also put here:' : 'Put here:' }}</div>
-          <div class="row">
-            @for (s of notPlaced(); track s.type + s.code) {
-              <button (click)="place.emit({ slot: s, position: cell.position }); picked.set(null)">{{ s.name }}</button>
-            }
-          </div>
-        } @else if (!cell.slots.length) {
-          <div class="muted">Everything here already has a cell. Use Rearrange to move something into this one.</div>
-        }
-      </div>
-    }
-
-    @if (notPlaced().length) {
-      <h2 class="unplaced">Not placed</h2>
-      <ul class="plain">
-        @for (s of notPlaced(); track s.type + s.code) {
-          <li>
-            <a class="grow" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">{{ s.name }}</a>
-            <span class="muted">{{ s.type === 'box' ? 'box' : s.kind }}</span>
-            <select class="move" [attr.aria-label]="'Place ' + s.name" (change)="moveTo(s, $event)">
-              <option value="" selected disabled>Place in…</option>
-              @for (c of location().cells; track c.position) {
-                <option [value]="c.position">{{ optionText(c) }}</option>
-              }
-            </select>
-          </li>
-        }
-      </ul>
-    }
   `,
   styles: `
     :host { display: block; min-width: 0; }
@@ -154,13 +195,30 @@ interface Cell extends CellOut {
     .panel .row > button { padding: 6px 10px; }
     .move { width: auto; max-width: 9.5em; padding: 6px; }
     h2.unplaced { margin-top: 14px; }
+    /* Rearranging: long-pressing a thing picks it up, so keep the phone from selecting text instead. */
+    .arrange { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    .arrange .thing { flex: 1; cursor: grab; }
+    .cell.over, .drop.over { outline: 2px solid var(--accent); outline-offset: 1px; background: color-mix(in srgb, var(--accent) 18%, transparent); }
+    .drop { min-height: 44px; border-radius: 6px; }
+    .drop .hint { justify-content: center; }
+    .grip { cursor: grab; padding: 6px 8px; margin: -6px 0; font-size: 1.2rem; color: var(--muted); touch-action: none; user-select: none; -webkit-user-select: none; }
+    .cdk-drag-preview {
+      box-sizing: border-box; padding: 4px 6px; border: 1px solid var(--accent); border-radius: 6px; background: var(--card);
+      font-size: .72rem; line-height: 1.2; box-shadow: 0 4px 14px rgb(0 0 0 / .25); list-style: none;
+    }
+    li.cdk-drag-preview { display: flex; gap: 8px; align-items: center; font-size: 1rem; }
+    .cdk-drag-placeholder { opacity: .35; }
   `,
 })
 export class SlotGrid {
   readonly location = input.required<LocationDetail>();
-  readonly place = output<Placement>();
+  /** Placements to save together, e.g. both halves of a swap. */
+  readonly place = output<Placement[]>();
   protected arranging = signal(false);
   protected picked = signal<number | null>(null);
+  /** The cell (or null for "Not placed") a dragged thing would land in; undefined when not dragging. */
+  protected over = signal<DropData | undefined>(undefined);
+  private dragEndedAt = 0;
 
   protected notPlaced = computed(() => this.location().slots.filter((s) => s.grid_ref === null));
   /** Column letters, taken from the API's references for the first row. */
@@ -194,6 +252,40 @@ export class SlotGrid {
     const position = Number(select.value);
     select.value = '';
     this.picked.set(null);
-    this.place.emit({ slot, position });
+    this.place.emit([{ slot, position }]);
+  }
+
+  protected pick(position: number, event?: MouseEvent) {
+    // A mouse drag that ends where it started still clicks the cell; that is not a tap.
+    // (Keyboard clicks have no detail, so Enter and Space always get through.)
+    if (event?.detail && Date.now() - this.dragEndedAt < 300) return;
+    this.picked.set(this.picked() === position ? null : position);
+  }
+
+  protected leave(target: DropData) {
+    if (this.over() === target) this.over.set(undefined);
+  }
+
+  protected dragEnded() {
+    this.over.set(undefined);
+    this.dragEndedAt = Date.now();
+  }
+
+  /**
+   * A thing dropped on an empty cell or on "Not placed" moves alone. Dropped on an occupied cell,
+   * the two cells swap everything in them; coming from "Not placed", what was there is taken out.
+   */
+  protected drop<T extends DropData>(event: CdkDragDrop<T, DropData, SlotOut>) {
+    const from = event.previousContainer.data;
+    const to = event.container.data;
+    if (from === to || !event.isPointerOverContainer) return;
+    const at = (position: DropData) => this.cells().find((c) => c.position === position)?.slots ?? [];
+    const there = to === null ? [] : at(to);
+    const moving = from === null || !there.length ? [event.item.data] : at(from);
+    this.picked.set(null);
+    this.place.emit([
+      ...moving.map((slot) => ({ slot, position: to })),
+      ...there.map((slot) => ({ slot, position: from })),
+    ]);
   }
 }

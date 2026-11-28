@@ -213,9 +213,10 @@ export class LocationPage {
     await this.reload();
   }
 
-  place({ slot, position }: Placement) {
+  /** Saved in one request, so a swap happens whole or not at all. */
+  place(placements: Placement[]) {
     this.run(async () => {
-      const body = [{ type: slot.type, code: slot.code, position }];
+      const body = placements.map(({ slot, position }) => ({ type: slot.type, code: slot.code, position }));
       this.location.set(await this.api.invoke(setSlotPositions, { code: this.code(), body }));
     });
   }
