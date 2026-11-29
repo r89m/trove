@@ -2,8 +2,10 @@ import { Component, computed, effect, inject, input, signal } from '@angular/cor
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api } from '../api/api';
-import { getLocation, listBoxes, listLocations, setSlotPositions, updateLocation } from '../api/functions';
-import { BoxSummary, LocationDetail, LocationOut, SlotOut } from '../api/models';
+import {
+  getLocation, listBoxes, listLabelTemplates, listLocations, setSlotPositions, updateLocation,
+} from '../api/functions';
+import { BoxSummary, LabelTemplateOut, LocationDetail, LocationOut, SlotOut } from '../api/models';
 import { BoxCard } from '../components/box-card';
 import { ContentsCard } from '../components/contents-card';
 import { LabelPrint } from '../components/label-print';
@@ -33,7 +35,7 @@ import { errorText } from '../session';
           <h2>Inside here, by cell</h2>
           <app-slot-grid [location]="l" (place)="place($event)" />
           <h2 class="print">Print labels for everything here</h2>
-          <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" />
+          <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" [suggested]="l.contents_label_default" />
         </div>
       } @else if (l.slots.length) {
         <div class="card">
@@ -69,7 +71,7 @@ import { errorText } from '../session';
             }
           </ul>
           <h2 class="print">Print labels for everything here</h2>
-          <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" />
+          <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" [suggested]="l.contents_label_default" />
         </div>
       }
 
@@ -95,6 +97,17 @@ import { errorText } from '../session';
             </select>
           </label>
         }
+        <label class="stack">
+          <span class="muted">Default label for boxes in here, and in the drawers or shelves inside it. Each can still pick another when printing.</span>
+          <select name="defaultTemplate" [(ngModel)]="defaultTemplate">
+            <option [ngValue]="null">
+              @if (l.label_default; as d) { None (inherit: {{ d.template_name }} from {{ d.location_name }}) } @else { None }
+            </option>
+            @for (t of templates(); track t.slug) {
+              <option [ngValue]="t.slug">{{ t.name }}</option>
+            }
+          </select>
+        </label>
         @if (layoutError()) {
           <p class="error">{{ layoutError() }}</p>
         }
@@ -107,7 +120,7 @@ import { errorText } from '../session';
       <div class="card stack">
         <h2>Label</h2>
         <p class="muted">Stick it on the shelf or unit; scanning it opens this page.</p>
-        <app-label-print [locations]="[l.code]" />
+        <app-label-print [locations]="[l.code]" [suggested]="l.label_default" />
       </div>
 
       @if (deeperBoxes().length) {
@@ -136,6 +149,7 @@ export class LocationPage {
   protected location = signal<LocationDetail | null>(null);
   protected boxes = signal<BoxSummary[]>([]);
   protected all = signal<LocationOut[]>([]);
+  protected templates = signal<LabelTemplateOut[]>([]);
   protected error = signal('');
   protected layoutError = signal('');
   protected parent = computed(() => this.all().find((l) => l.id === this.location()?.parent_id));
@@ -146,12 +160,14 @@ export class LocationPage {
   protected columns: number | null = null;
   protected rows: number | null = null;
   protected behindId: number | null = null;
+  protected defaultTemplate: string | null = null;
   protected owner = computed(() => ({ type: 'location' as const, code: this.code() }));
   // Boxes directly here are already in the slot list above.
   protected deeperBoxes = computed(() => this.boxes().filter((b) => b.location_id !== this.location()?.id));
 
   constructor() {
     this.api.invoke(listLocations).then((l) => this.all.set(l));
+    this.api.invoke(listLabelTemplates).then((t) => this.templates.set(t));
     effect(async () => {
       const code = this.code();
       try {
@@ -188,6 +204,7 @@ export class LocationPage {
     this.columns = location.grid_columns;
     this.rows = location.grid_rows;
     this.behindId = location.behind_id;
+    this.defaultTemplate = location.default_label_template;
   }
 
   reload() {
@@ -195,13 +212,17 @@ export class LocationPage {
   }
 
   protected layoutChanged(l: LocationDetail) {
-    return this.columns !== l.grid_columns || this.rows !== l.grid_rows || this.behindId !== l.behind_id;
+    return (
+      this.columns !== l.grid_columns || this.rows !== l.grid_rows || this.behindId !== l.behind_id ||
+      this.defaultTemplate !== l.default_label_template
+    );
   }
 
   async saveLayout(l: LocationDetail) {
     const body = {
       name: l.name, kind: l.kind, parent_id: l.parent_id, position: l.position,
       grid_columns: this.columns, grid_rows: this.rows, behind_id: this.behindId,
+      default_label_template: this.defaultTemplate,
     };
     try {
       await this.api.invoke(updateLocation, { location_id: l.id, body });

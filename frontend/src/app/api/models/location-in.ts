@@ -8,6 +8,11 @@ import { Kind } from '../models/kind';
  */
 export interface LocationIn {
   behind_id?: (number | null);
+
+  /**
+   * Slug of the label template for what is inside; null to inherit from the parent
+   */
+  default_label_template?: (string | null);
   grid_columns?: (number | null);
   grid_rows?: (number | null);
   kind?: Kind;

@@ -111,6 +111,15 @@ joined with ", ", e.g. the back drawer behind a front one; empty when nothing is
 templates. Labels smaller than the page are tiled onto it for cutting.
 To support a new stock, add a template with that stock's page size.
 
-`manage.py seed_label_templates --reset` restores the three built-in templates,
+The built-ins are for 100×150 mm stock: one full label, three 100×50 strips, six 50×50 squares,
+and `150x100-2up`, the sheet turned landscape for two 150×50 strips (the page is 150 wide, so the
+print dialog's auto-rotate, or the printer driver, turns it onto the 100×150 stock).
+
+A location can set a **default label template** for what is inside it (the Layout card on its page).
+It covers boxes there and further in, and the labels of the drawers or shelves inside it, unless one of
+those sets its own; a location's own label follows its parent's default, not its own. Printing preselects
+the default (it can still be changed); the PDF always uses the template chosen, since one PDF has one page size.
+
+`manage.py seed_label_templates --reset` restores the built-in templates,
 discarding any edits made to them. Without `--reset`, existing templates are never
 changed, so an upgrade that improves the built-ins does not reach a database that already has them.

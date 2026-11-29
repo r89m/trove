@@ -98,7 +98,7 @@ import { Placement, SlotGrid, savePlacements } from '../components/slot-grid';
 
       <div class="card stack">
         <h2>Label</h2>
-        <app-label-print [boxes]="[b.code]" />
+        <app-label-print [boxes]="[b.code]" [suggested]="b.label_default" />
       </div>
 
       <div class="card stack">

@@ -4,6 +4,7 @@
 import { CellOut } from '../models/cell-out';
 import { ItemOut } from '../models/item-out';
 import { Kind } from '../models/kind';
+import { LabelDefaultOut } from '../models/label-default-out';
 import { PhotoOut } from '../models/photo-out';
 import { SlotOut } from '../models/slot-out';
 export interface LocationDetail {
@@ -24,6 +25,16 @@ export interface LocationDetail {
    */
   cells: Array<CellOut>;
   code: string;
+
+  /**
+   * The template for labels of what is inside: this location's default, else the nearest above
+   */
+  contents_label_default: (LabelDefaultOut | null);
+
+  /**
+   * Slug of the label template set here for what is inside (not inherited)
+   */
+  default_label_template: (string | null);
   grid_columns: (number | null);
 
   /**
@@ -34,6 +45,11 @@ export interface LocationDetail {
   id: number;
   items: Array<ItemOut>;
   kind: Kind;
+
+  /**
+   * The template for this location's own label: the nearest default above it
+   */
+  label_default: (LabelDefaultOut | null);
   name: string;
   parent_id: (number | null);
   path: string;

@@ -1250,6 +1250,18 @@
             "description": "The location directly behind this one",
             "title": "Behind Id"
           },
+          "default_label_template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slug of the label template set here for what is inside (not inherited)",
+            "title": "Default Label Template"
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -1271,6 +1283,7 @@
           "grid_columns",
           "grid_rows",
           "behind_id",
+          "default_label_template",
           "path",
           "box_count"
         ],
@@ -1351,6 +1364,18 @@
               }
             ],
             "title": "Behind Id"
+          },
+          "default_label_template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slug of the label template for what is inside; null to inherit from the parent",
+            "title": "Default Label Template"
           }
         },
         "required": [
@@ -1413,6 +1438,36 @@
           "notes"
         ],
         "title": "ItemOut",
+        "type": "object"
+      },
+      "LabelDefaultOut": {
+        "description": "The label template a location sets for what is inside it, and which location sets it.",
+        "properties": {
+          "template": {
+            "description": "The template's slug",
+            "title": "Template",
+            "type": "string"
+          },
+          "template_name": {
+            "title": "Template Name",
+            "type": "string"
+          },
+          "location_code": {
+            "title": "Location Code",
+            "type": "string"
+          },
+          "location_name": {
+            "title": "Location Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "template_name",
+          "location_code",
+          "location_name"
+        ],
+        "title": "LabelDefaultOut",
         "type": "object"
       },
       "LocationDetail": {
@@ -1504,6 +1559,18 @@
             "description": "The location directly behind this one",
             "title": "Behind Id"
           },
+          "default_label_template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slug of the label template set here for what is inside (not inherited)",
+            "title": "Default Label Template"
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -1553,6 +1620,28 @@
             ],
             "description": "Name of the location directly behind this one",
             "title": "Behind Name"
+          },
+          "label_default": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LabelDefaultOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The template for this location's own label: the nearest default above it"
+          },
+          "contents_label_default": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LabelDefaultOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The template for labels of what is inside: this location's default, else the nearest above"
           }
         },
         "required": [
@@ -1567,13 +1656,16 @@
           "grid_columns",
           "grid_rows",
           "behind_id",
+          "default_label_template",
           "path",
           "box_count",
           "items",
           "photos",
           "slots",
           "cells",
-          "behind_name"
+          "behind_name",
+          "label_default",
+          "contents_label_default"
         ],
         "title": "LocationDetail",
         "type": "object"
@@ -1905,6 +1997,17 @@
             "title": "In Front",
             "type": "array"
           },
+          "label_default": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LabelDefaultOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The template its location, or the nearest above, sets for its label"
+          },
           "url": {
             "title": "Url",
             "type": "string"
@@ -1963,6 +2066,7 @@
           "grid_ref",
           "behind",
           "in_front",
+          "label_default",
           "url",
           "created_at",
           "updated_at",

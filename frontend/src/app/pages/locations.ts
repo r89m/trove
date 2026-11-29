@@ -96,8 +96,8 @@ export class LocationsPage {
 
   /** Everything the update replaces, as it is now. */
   private settings(l: LocationOut) {
-    const { name, kind, parent_id, position, grid_columns, grid_rows, behind_id } = l;
-    return { name, kind, parent_id, position, grid_columns, grid_rows, behind_id };
+    const { name, kind, parent_id, position, grid_columns, grid_rows, behind_id, default_label_template } = l;
+    return { name, kind, parent_id, position, grid_columns, grid_rows, behind_id, default_label_template };
   }
 
   setGrid(l: LocationOut) {

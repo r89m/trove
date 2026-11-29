@@ -39,7 +39,9 @@ class LocationForm(forms.ModelForm):
 class LocationAdmin(admin.ModelAdmin):
     form = LocationForm
     list_display = ("path", "code", "kind", "position", "grid_columns", "grid_rows", "behind")
-    fields = ("code", "name", "kind", "parent", "position", "grid_columns", "grid_rows", "behind")
+    fields = (
+        "code", "name", "kind", "parent", "position", "grid_columns", "grid_rows", "behind", "default_label_template"
+    )
     readonly_fields = ("code",)
     list_filter = ("kind",)
     search_fields = ("name", "items__name")

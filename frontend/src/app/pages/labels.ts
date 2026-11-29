@@ -2,14 +2,14 @@ import { Component, computed, inject, signal, viewChild } from '@angular/core';
 import { Api } from '../api/api';
 import { listBoxes, listLocations } from '../api/functions';
 import { BoxSummary, LocationOut } from '../api/models';
-import { LabelPrint } from '../components/label-print';
+import { LabelPrint, SuggestedTemplate } from '../components/label-print';
 
 @Component({
   imports: [LabelPrint],
   template: `
     <h1>Print labels</h1>
     <div class="card stack">
-      <app-label-print [boxes]="boxCodes()" [locations]="locationCodes()" />
+      <app-label-print [boxes]="boxCodes()" [locations]="locationCodes()" [suggested]="suggested()" />
       <span class="muted">{{ count() }} selected · {{ pages() }} {{ pages() === 1 ? 'page' : 'pages' }}</span>
     </div>
 
@@ -68,6 +68,30 @@ export class LabelsPage {
   protected locationCodes = computed(() => this.allLocationCodes().filter((c) => this.locSel().has(c)));
   protected count = computed(() => this.boxSel().size + this.locSel().size);
   protected pages = computed(() => Math.ceil(this.count() / this.printer().perPage()));
+
+  /** The default template of everything selected, when they all have the same one. */
+  protected suggested = computed<SuggestedTemplate | null>(() => {
+    const byId = new Map(this.locations().map((l) => [l.id, l]));
+    // The location setting the default for things directly inside `id`: it, or the nearest above.
+    const from = (id: number | null): LocationOut | null => {
+      const seen = new Set<number>();
+      let l = id === null ? undefined : byId.get(id);
+      while (l && !seen.has(l.id)) {
+        if (l.default_label_template) return l;
+        seen.add(l.id);
+        l = l.parent_id === null ? undefined : byId.get(l.parent_id);
+      }
+      return null;
+    };
+    const sources = [
+      ...this.boxes().filter((b) => this.boxSel().has(b.code)).map((b) => from(b.location_id)),
+      ...this.locations().filter((l) => this.locSel().has(l.code)).map((l) => from(l.parent_id)),
+    ];
+    const first = sources[0];
+    if (!first || sources.some((s) => s?.default_label_template !== first.default_label_template)) return null;
+    const names = new Set(sources.map((s) => s!.name));
+    return { template: first.default_label_template!, location_name: names.size === 1 ? first.name : 'everything selected' };
+  });
 
   constructor() {
     this.api.invoke(listBoxes).then((b) => this.boxes.set(b));

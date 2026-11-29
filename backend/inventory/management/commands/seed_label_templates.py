@@ -83,10 +83,46 @@ SQUARE_CSS = """.label { border-right: 0.2mm dashed #888; border-bottom: 0.2mm d
 .sq .behind, .sq .place { height: 3mm; line-height: 3mm; font-size: 6.5pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sq .code { height: 3.3mm; line-height: 3.3mm; font-size: 8pt; letter-spacing: 1pt; font-family: "DejaVu Sans Mono", monospace; }"""
 
+# Landscape 100×150 stock cut into two 150×50 strips. The QR follows the square template's rule:
+# at 32 mm a 29-module QR has 1.1 mm modules, so its four-module quiet zone is 4.4 mm, and it keeps
+# at least 5 mm clear of the cut lines (its own and the label above's), the code under it and the
+# text beside it. The badge sits at the far end of the strip, nowhere near the QR.
+WIDE_HTML = """<div class="wide{% if position %} has-slot{% endif %}{% if behind %} has-behind{% endif %}">
+  <img class="qr" src="{{ qr }}">
+  <div class="code">{{ code }}</div>
+  <div class="text">
+    <div class="name">{{ name }}</div>
+    <div class="desc">{{ description }}</div>
+  </div>
+  {% if position %}<div class="n{% if position|length > 2 %} long{% endif %}">{{ position }}</div>{% endif %}
+  <div class="foot">
+    {% if behind %}<div class="behind"><span class="cap">Behind</span> {{ behind }}</div>{% endif %}
+    {% if position %}<div class="slot">{{ position_text }}</div>{% endif %}
+  </div>
+</div>"""
+
+WIDE_CSS = """.label { border-bottom: 0.2mm dashed #888; }
+.wide { height: 100%; }
+.wide .qr { position: absolute; left: 5.5mm; top: 5.5mm; width: 32mm; height: 32mm; }
+.wide .code { position: absolute; left: 3mm; width: 37mm; top: 42.5mm; height: 4mm; line-height: 4mm; text-align: center; font-size: 10pt; letter-spacing: 1.5pt; font-family: "DejaVu Sans Mono", monospace; }
+.wide .text { position: absolute; left: 43mm; right: 5mm; top: 5mm; height: 40mm; overflow: hidden; overflow-wrap: break-word; }
+.wide .name { font-size: 20pt; font-weight: bold; line-height: 8mm; max-height: 16mm; overflow: hidden; line-clamp: 2; }
+.wide .desc { font-size: 10pt; line-height: 4.4mm; margin-top: 1.5mm; }
+.wide.has-slot .text { right: 27mm; height: 33mm; }
+.wide.has-behind .text { height: 32mm; }
+.wide.has-slot.has-behind .text { height: 27.5mm; }
+.wide .n { position: absolute; right: 5mm; top: 5mm; min-width: 16mm; height: 16mm; padding: 0 1mm; border: 0.6mm solid #000; border-radius: 2mm; text-align: center; font-size: 26pt; font-weight: bold; line-height: 14.8mm; white-space: nowrap; }
+.wide .n.long { font-size: 19pt; }
+.wide .foot { position: absolute; left: 43mm; right: 5mm; bottom: 5mm; }
+.wide .behind { height: 6mm; padding-top: 0.8mm; border-top: 0.2mm solid #000; font-size: 10pt; line-height: 5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wide .behind .cap { font-size: 7pt; letter-spacing: 0.8pt; text-transform: uppercase; }
+.wide .slot { height: 5mm; line-height: 5mm; font-size: 10.5pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }"""
+
 TEMPLATES = [
     ("100x150-full", "100×150 mm – one large label", 100, 150, 100, 150, FULL_HTML, FULL_CSS),
     ("100x150-3up", "100×150 mm – three 100×50 strips", 100, 150, 100, 50, STRIP_HTML, STRIP_CSS),
     ("100x150-6up", "100×150 mm – six 50×50 squares", 100, 150, 50, 50, SQUARE_HTML, SQUARE_CSS),
+    ("150x100-2up", "150×100 mm – two 150×50 strips", 150, 100, 150, 50, WIDE_HTML, WIDE_CSS),
 ]
 
 

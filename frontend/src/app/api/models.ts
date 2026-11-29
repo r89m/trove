@@ -10,6 +10,7 @@ export type { CredentialsIn } from './models/credentials-in';
 export type { ItemIn } from './models/item-in';
 export type { ItemOut } from './models/item-out';
 export type { Kind } from './models/kind';
+export type { LabelDefaultOut } from './models/label-default-out';
 export type { LabelTemplateOut } from './models/label-template-out';
 export type { LocationDetail } from './models/location-detail';
 export type { LocationIn } from './models/location-in';

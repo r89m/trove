@@ -85,6 +85,11 @@ class Location(models.Model):
     behind = models.ForeignKey(
         "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="in_front"
     )
+    # The label template for things inside: boxes here and further in, and child locations' own
+    # labels, unless something nearer sets its own (see label_default). Not this location's label.
+    default_label_template = models.ForeignKey(
+        "LabelTemplate", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
 
     class Meta:
         ordering = BY_POSITION
@@ -189,16 +194,35 @@ class Location(models.Model):
 
     @property
     def path(self) -> str:
-        parts, node, seen = [], self, set()
-        while node is not None and node.pk not in seen:
-            seen.add(node.pk)
-            parts.append(node.name)
-            node = node.parent
-        return " › ".join(reversed(parts))
+        return " › ".join(node.name for node in reversed(self.ancestors()))
 
     @property
     def url(self) -> str:
         return f"{settings.PUBLIC_URL}/location/{self.code}"
+
+    def ancestors(self) -> list["Location"]:
+        """This location, then its parent, and so on up to the room."""
+        found, node, seen = [], self, set()
+        while node is not None and node.pk not in seen:
+            seen.add(node.pk)
+            found.append(node)
+            node = node.parent
+        return found
+
+    def label_default(self) -> "tuple[LabelTemplate, Location] | None":
+        """The template for labels of things inside here, and the location that sets it.
+
+        This location's own default, else the nearest ancestor's, so setting it once on a unit
+        covers its drawers too. None when nothing up the chain sets one.
+        """
+        for node in self.ancestors():
+            if node.default_label_template_id is not None:
+                return node.default_label_template, node
+        return None
+
+    def own_label_default(self) -> "tuple[LabelTemplate, Location] | None":
+        """The template for this location's own label: its parent's, since a default is about what is inside."""
+        return self.parent.label_default() if self.parent else None
 
     def descendant_ids(self) -> list[int]:
         ids, frontier = [self.pk], [self.pk]
@@ -272,6 +296,10 @@ class Box(models.Model):
     @property
     def url(self) -> str:
         return f"{settings.PUBLIC_URL}/box/{self.code}"
+
+    def label_default(self) -> "tuple[LabelTemplate, Location] | None":
+        """The template its location (or the nearest location above) sets for its label."""
+        return self.location.label_default() if self.location else None
 
 
 # Exactly one of a box or a location: a fixed drawer or shelf has contents of its own.

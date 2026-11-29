@@ -70,6 +70,27 @@ class CredentialsIn(Schema):
 GRID_REF_DESCRIPTION = 'The slot as a grid cell, e.g. "B2", when the parent has a grid and it is placed'
 
 
+class LabelDefaultOut(Schema):
+    """The label template a location sets for what is inside it, and which location sets it."""
+
+    template: str = Field(description="The template's slug")
+    template_name: str
+    location_code: str
+    location_name: str
+
+
+def _label_default(found: "tuple[LabelTemplate, Location] | None") -> dict | None:
+    if found is None:
+        return None
+    template, location = found
+    return {
+        "template": template.slug,
+        "template_name": template.name,
+        "location_code": location.code,
+        "location_name": location.name,
+    }
+
+
 class LocationOut(Schema):
     id: int
     code: str
@@ -82,12 +103,19 @@ class LocationOut(Schema):
     grid_columns: int | None
     grid_rows: int | None
     behind_id: int | None = Field(description="The location directly behind this one")
+    default_label_template: str | None = Field(
+        description="Slug of the label template set here for what is inside (not inherited)"
+    )
     path: str
     box_count: int
 
     @staticmethod
     def resolve_box_count(obj) -> int:
         return obj.boxes.count()
+
+    @staticmethod
+    def resolve_default_label_template(obj) -> str | None:
+        return obj.default_label_template.slug if obj.default_label_template else None
 
     @staticmethod
     def resolve_grid_ref(obj) -> str | None:
@@ -104,6 +132,9 @@ class LocationIn(Schema):
     grid_columns: int | None = Field(None, ge=1, le=MAX_GRID_COLUMNS)
     grid_rows: int | None = Field(None, ge=1, le=MAX_GRID_ROWS)
     behind_id: int | None = None
+    default_label_template: str | None = Field(
+        None, description="Slug of the label template for what is inside; null to inherit from the parent"
+    )
 
 
 class ItemOut(Schema):
@@ -159,6 +190,20 @@ class LocationDetail(LocationOut):
     slots: list[SlotOut] = Field(description="Child locations and boxes in physical order")
     cells: list[CellOut] = Field(description="The grid's cells row by row, from A1; empty without a grid")
     behind_name: str | None = Field(description="Name of the location directly behind this one")
+    label_default: LabelDefaultOut | None = Field(
+        description="The template for this location's own label: the nearest default above it"
+    )
+    contents_label_default: LabelDefaultOut | None = Field(
+        description="The template for labels of what is inside: this location's default, else the nearest above"
+    )
+
+    @staticmethod
+    def resolve_label_default(obj) -> dict | None:
+        return _label_default(obj.own_label_default())
+
+    @staticmethod
+    def resolve_contents_label_default(obj) -> dict | None:
+        return _label_default(obj.label_default())
 
 
 class SlotPositionIn(Schema):
@@ -246,6 +291,9 @@ class BoxDetail(Schema):
     grid_ref: str | None = Field(description=GRID_REF_DESCRIPTION)
     behind: list[SlotRef] = Field(description="What sits directly behind this box, e.g. the back drawer")
     in_front: list[SlotRef] = Field(description="What sits directly in front of this box")
+    label_default: LabelDefaultOut | None = Field(
+        description="The template its location, or the nearest above, sets for its label"
+    )
     url: str
     created_at: datetime
     updated_at: datetime
@@ -269,6 +317,10 @@ class BoxDetail(Schema):
     @staticmethod
     def resolve_in_front(obj) -> list[dict]:
         return _refs(things_in_front(obj.location, obj.position))
+
+    @staticmethod
+    def resolve_label_default(obj) -> dict | None:
+        return _label_default(obj.label_default())
 
 
 class BoxIn(Schema):
@@ -381,7 +433,8 @@ def setup_first_user(request, data: CredentialsIn):
 @api.get("/locations", response=list[LocationOut], tags=["locations"])
 def list_locations(request):
     """Every location as a tree, depth first, with siblings in physical order."""
-    locations = list(Location.objects.select_related("parent__parent__parent"))  # already in sibling order
+    # Already in sibling order.
+    locations = list(Location.objects.select_related("parent__parent__parent", "default_label_template"))
     children: dict[int | None, list[Location]] = {}
     for l in locations:
         children.setdefault(l.parent_id, []).append(l)
@@ -464,7 +517,9 @@ def _location_detail(location: Location) -> Location:
 
 def _location(code: str) -> Location:
     return get_object_or_404(
-        Location.objects.select_related("parent__parent__parent", "behind").prefetch_related("items", "photos"),
+        Location.objects.select_related("parent__parent__parent", "behind", "default_label_template").prefetch_related(
+            "items", "photos"
+        ),
         code=code.upper(),
     )
 
@@ -515,7 +570,7 @@ def _save_location(location: Location, data: LocationIn) -> Location:
         raise HttpError(400, "Give the grid both columns and rows, or neither")
     parent = Location.objects.filter(pk=data.parent_id).first() if data.parent_id else None
     _check_slot(parent, data.position)
-    fields = data.dict(exclude={"grid_columns", "grid_rows", "behind_id"})
+    fields = data.dict(exclude={"grid_columns", "grid_rows", "behind_id", "default_label_template"})
     for field, value in fields.items():
         setattr(location, field, value)
     behind = None
@@ -523,6 +578,11 @@ def _save_location(location: Location, data: LocationIn) -> Location:
         behind = Location.objects.filter(pk=data.behind_id).first()
         if behind is None:
             raise HttpError(400, "The location behind does not exist")
+    template = None
+    if data.default_label_template is not None:
+        template = LabelTemplate.objects.filter(slug=data.default_label_template).first()
+        if template is None:
+            raise HttpError(400, "That label template does not exist")
     try:
         location.check_behind(behind)
         with transaction.atomic():
@@ -531,6 +591,7 @@ def _save_location(location: Location, data: LocationIn) -> Location:
             else:
                 location.grid_columns, location.grid_rows = data.grid_columns, data.grid_rows
             location.behind = behind
+            location.default_label_template = template
             location.save()
     except ValidationError as e:
         raise HttpError(400, " ".join(e.messages))

@@ -10,6 +10,11 @@ export interface LocationOut {
   behind_id: (number | null);
   box_count: number;
   code: string;
+
+  /**
+   * Slug of the label template set here for what is inside (not inherited)
+   */
+  default_label_template: (string | null);
   grid_columns: (number | null);
 
   /**

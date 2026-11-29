@@ -2,6 +2,7 @@ import json
 import re
 import tempfile
 from io import BytesIO, StringIO
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -600,6 +601,123 @@ class GridLabelTests(TestCase):
                 self.assertIn('class="n">C3<', render_label_html(template, [gridded]).replace(' long"', '"'))
                 self.assertIn('class="n">13<', render_label_html(template, [plain]).replace("n long", "n"))
                 self.assertNotRegex(render_label_html(template, [unplaced]), r'class="n( long)?"')
+
+
+class DefaultLabelTemplateTests(TestCase):
+    """A location's default label template, for the boxes (and child locations) inside it."""
+
+    def setUp(self):
+        self.client = Client()
+        get_user_model().objects.create_user("sam", password="correct horse battery")
+        self.client.login(username="sam", password="correct horse battery")
+        call_command("seed_label_templates", stdout=StringIO())
+        self.wide = LabelTemplate.objects.get(slug="150x100-2up")
+        self.squares = LabelTemplate.objects.get(slug="100x150-6up")
+        self.garage = Location.objects.create(name="Garage")
+        self.bench = Location.objects.create(name="Workbench", kind="unit", parent=self.garage)
+        self.front = Location.objects.create(name="Front", kind="other", parent=self.bench, position=1)
+        self.rear = Location.objects.create(name="Rear", kind="other", parent=self.bench, position=2)
+        self.box = Box.objects.create(name="Fuses", location=self.front)
+
+    def body(self, location, **changes):
+        return {
+            "name": location.name, "kind": location.kind, "parent_id": location.parent_id,
+            "position": location.position, "default_label_template": None, **changes,
+        }
+
+    def test_the_nearest_default_up_the_chain_applies(self):
+        self.assertIsNone(self.box.label_default())
+        self.bench.default_label_template = self.wide
+        self.bench.save()
+        self.assertEqual(self.box.label_default(), (self.wide, self.bench))
+        self.assertEqual(Box.objects.create(name="Spare", location=self.rear).label_default(), (self.wide, self.bench))
+        # A nearer default wins, for that drawer only.
+        self.front.default_label_template = self.squares
+        self.front.save()
+        self.assertEqual(self.box.label_default(), (self.squares, self.front))
+        self.assertEqual(self.rear.label_default(), (self.wide, self.bench))
+        # A location's own label follows its parent's chain, not its own default.
+        self.assertEqual(self.front.own_label_default(), (self.wide, self.bench))
+        self.assertIsNone(self.bench.own_label_default())
+        self.assertIsNone(Box.objects.create(name="Nowhere").label_default())
+
+    def test_deleting_the_template_clears_the_default(self):
+        template = LabelTemplate.objects.create(
+            slug="tmp", name="tmp", page_width_mm=100, page_height_mm=150, label_width_mm=100, label_height_mm=150,
+            html="x",
+        )
+        self.bench.default_label_template = template
+        self.bench.save()
+        template.delete()
+        self.bench.refresh_from_db()
+        self.assertIsNone(self.bench.default_label_template)
+        self.assertIsNone(self.box.label_default())
+
+    def test_api_sets_and_reports_defaults(self):
+        r = put(self.client, f"/api/locations/{self.bench.id}", self.body(self.bench, default_label_template="150x100-2up"))
+        self.assertEqual((r.status_code, r.json()["default_label_template"]), (200, "150x100-2up"))
+        inherited = {
+            "template": "150x100-2up", "template_name": self.wide.name,
+            "location_code": self.bench.code, "location_name": "Workbench",
+        }
+        self.assertEqual(self.client.get(f"/api/boxes/{self.box.code}").json()["label_default"], inherited)
+        front = self.client.get(f"/api/locations/code/{self.front.code}").json()
+        self.assertIsNone(front["default_label_template"])
+        self.assertEqual(front["label_default"], inherited)
+        self.assertEqual(front["contents_label_default"], inherited)
+        bench = self.client.get(f"/api/locations/code/{self.bench.code}").json()
+        self.assertIsNone(bench["label_default"])
+        self.assertEqual(bench["contents_label_default"], inherited)
+        listed = {l["name"]: l["default_label_template"] for l in self.client.get("/api/locations").json()}
+        self.assertEqual(listed, {"Garage": None, "Workbench": "150x100-2up", "Front": None, "Rear": None})
+
+        r = put(self.client, f"/api/locations/{self.front.id}", self.body(self.front, default_label_template="100x150-6up"))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.client.get(f"/api/boxes/{self.box.code}").json()["label_default"]["template"], "100x150-6up")
+
+        r = put(self.client, f"/api/locations/{self.bench.id}", self.body(self.bench, default_label_template="nope"))
+        self.assertEqual(r.status_code, 400)
+        self.bench.refresh_from_db()
+        self.assertEqual(self.bench.default_label_template, self.wide)
+        # Left out, or null, clears it: an update replaces every setting.
+        r = put(self.client, f"/api/locations/{self.bench.id}", {"name": "Workbench", "kind": "unit", "parent_id": self.garage.id})
+        self.assertIsNone(r.json()["default_label_template"])
+        r = post(self.client, "/api/locations", {"name": "Shelf", "default_label_template": "100x150-3up"})
+        self.assertEqual(r.json()["default_label_template"], "100x150-3up")
+
+    def test_labels_pdf_uses_the_template_asked_for(self):
+        self.bench.default_label_template = self.wide
+        self.bench.save()
+        with mock.patch("inventory.api.render_label_pdf", return_value=b"%PDF") as render:
+            r = self.client.get(f"/api/labels.pdf?template=100x150-3up&codes={self.box.code}&locations={self.front.code}")
+            self.assertEqual(r.status_code, 200)
+            template, labels = render.call_args.args
+            self.assertEqual((template.slug, [l.name for l in labels]), ("100x150-3up", ["Fuses", "Front"]))
+            r = self.client.get(f"/api/labels.pdf?template=150x100-2up&codes={self.box.code}")
+            self.assertEqual(render.call_args.args[0].slug, "150x100-2up")
+            # The template is always named: one PDF has one page size, so it cannot follow each label's default.
+            self.assertEqual(self.client.get(f"/api/labels.pdf?codes={self.box.code}").status_code, 422)
+            self.assertEqual(self.client.get(f"/api/labels.pdf?template=nope&codes={self.box.code}").status_code, 404)
+
+    def test_seeding_adds_new_builtins_without_touching_existing_ones(self):
+        LabelTemplate.objects.filter(slug="150x100-2up").delete()
+        LabelTemplate.objects.filter(slug="100x150-3up").update(css="edited")
+        out = StringIO()
+        call_command("seed_label_templates", stdout=out)
+        self.assertIn("created 150x100-2up", out.getvalue())
+        self.assertEqual(LabelTemplate.objects.get(slug="100x150-3up").css, "edited")
+        wide = LabelTemplate.objects.get(slug="150x100-2up")
+        self.assertEqual((wide.page_width_mm, wide.page_height_mm, wide.per_page), (150, 100, 2))
+
+    def test_wide_strip_prints_everything(self):
+        back = Location.objects.create(name="Rear", kind="other", parent=self.bench, grid_columns=3, grid_rows=12)
+        self.front.grid_columns, self.front.grid_rows, self.front.behind = 3, 12, back
+        self.front.save()
+        Box.objects.create(name="Spare fuses", location=back, position=35)
+        box = Box.objects.create(name="Resistors", description="E12 kit", location=self.front, position=35)
+        html = render_label_html(builtin("150x100-2up"), [box_label(box)])
+        for text in ('class="n long">B12<', "Slot B12 in Workbench › Front", "Spare fuses", "E12 kit", box.code):
+            self.assertIn(text, html)
 
 
 # ---------------------------------------------------------------- search
