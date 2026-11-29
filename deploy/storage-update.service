@@ -1,0 +1,15 @@
+# Runs update.sh once. Started by storage-update.timer; see README.md "Deployment".
+# Install: copy both files to /etc/systemd/system/, change the path below if the stack is not in
+# /opt/storage, then: systemctl daemon-reload && systemctl enable --now storage-update.timer
+[Unit]
+Description=Update the storage app to the newest published images
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/storage
+ExecStart=/opt/storage/update.sh
+# Pulls and a slow first start (migrations, search embeddings) can take a few minutes.
+TimeoutStartSec=20min

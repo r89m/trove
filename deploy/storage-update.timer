@@ -1,0 +1,12 @@
+# Checks for new images every 10 minutes. Output goes to the journal:
+#   journalctl -u storage-update.service
+[Unit]
+Description=Check for new storage app images every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+RandomizedDelaySec=1min
+
+[Install]
+WantedBy=timers.target

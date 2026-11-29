@@ -1,3 +1,8 @@
+# Only what the build needs: no local installs, build output, secrets or caches.
 node_modules
 dist
 .angular
+.vscode
+.env
+.env.*
+**/.DS_Store

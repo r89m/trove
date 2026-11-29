@@ -1,5 +1,7 @@
 # Storage
 
+[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+
 Household storage manager: rooms → units → boxes, QR labels, photos of box contents,
 a searchable contents list, and secret read-only share links.
 
@@ -9,6 +11,8 @@ a searchable contents list, and secret read-only share links.
 
 ## Run it
 
+Built from source on this machine (for a server, use the published images: see [Deployment](#deployment)):
+
     cp .env.example .env      # set SECRET_KEY and PUBLIC_URL
     docker compose up -d --build
 
@@ -17,6 +21,91 @@ the admin account. Add further users in Django admin at `/admin/`.
 
 `PUBLIC_URL` is encoded in every QR label, so settle on it before printing.
 All data (SQLite database and photos) lives in the `data` volume.
+
+## Deployment
+
+Every push to `main` runs the tests and builds (`.github/workflows/ci.yml`); if they pass, GitHub
+publishes both images to GitHub Container Registry, for amd64 and arm64:
+
+    ghcr.io/<owner>/<repo>-api    ghcr.io/<owner>/<repo>-web     tags: latest, and the full commit SHA
+
+The home server pulls them itself, on a timer: GitHub never connects to the server and holds no
+credentials for it, so the server can stay unreachable from the internet. Everything the server needs
+is in `deploy/`.
+
+### First-time server setup
+
+1. Copy `deploy/` to the server, e.g. to `/opt/storage` (only those files; no checkout needed).
+2. `cp .env.example .env` and fill it in: `SECRET_KEY`, `PUBLIC_URL`, `PORT`, `IMAGE_PREFIX`
+   (`ghcr.io/<owner>/<repo>` in lower case), optionally `MCP_TOKEN`. `chmod 600 .env`.
+3. `docker compose up -d --wait`
+4. Point Nginx Proxy Manager at `http://<server>:<PORT>`. Open the app: the first visit asks you to
+   create the admin account. Add further users in Django admin at `/admin/`.
+5. Set `PUBLIC_URL` to its final value **before printing labels**: it is baked into every QR code.
+   Changing it later means reprinting.
+6. Turn on automatic updates, either with systemd (edit the paths in the service file if not
+   `/opt/storage`):
+
+       sudo cp storage-update.service storage-update.timer /etc/systemd/system/
+       sudo systemctl daemon-reload && sudo systemctl enable --now storage-update.timer
+       journalctl -u storage-update.service        # what it did
+
+   or with cron (output is mailed, if cron mail is set up; a run with nothing to do prints nothing):
+
+       */10 * * * * /opt/storage/update.sh
+
+   Either way it runs as root or a user in the `docker` group.
+
+**Image visibility.** GHCR makes a newly published package **private**, even when the repository is
+public: a package inherits the repository's access permissions but not its visibility. So after the
+first publish, once per image, open the package (`<repo>-api`, then `<repo>-web`) under the repository's
+or your profile's **Packages** → **Package settings** → **Change visibility** → **Public**. Public packages
+cannot be made private again. The alternative is to leave them private and log the server in with a
+classic personal access token that has only `read:packages`:
+`echo <token> | docker login ghcr.io -u <github user> --password-stdin` (as the user that runs `update.sh`).
+
+### How updates work
+
+`update.sh` runs `docker compose pull`. If no image (or setting in `.env`) changed, it exits silently.
+Otherwise it:
+
+1. backs up the SQLite database with SQLite's online backup API, from inside the running `api`
+   container, to `backups/db-<date>-<time>-<previous commit>.sqlite3` next to `compose.yaml`, after an
+   integrity check; it keeps the newest 14 (`KEEP_BACKUPS` in `.env`);
+2. `docker compose up -d --wait`: the containers are recreated on the new images, migrations run on
+   start, and it waits until both report healthy and the app answers through nginx;
+3. prints what changed (old → new commit, with a GitHub compare link) and removes the old, now
+   unused images.
+
+Two runs never overlap (a lock in `.update.lock`). If the containers are up but unhealthy, every run
+says so and exits non-zero. If the stack is stopped, the next run starts it: to keep it down for
+maintenance, stop the timer first (`systemctl stop storage-update.timer`).
+
+Run an update by hand at any time with `./update.sh`. The backups hold the whole inventory, including
+password hashes: they are created readable by their owner only.
+
+The backups cover the database only. Photos live in the `storage-data` volume (`/data/media`);
+back that volume up with the rest of the server.
+
+### Rollback
+
+If an update does not come up, `update.sh` prints the steps, with the actual values filled in:
+
+1. In `.env`, set `IMAGE_TAG` to the full commit SHA that was running before (also in the backup's file
+   name, shortened; the tags are listed on the package page in GitHub).
+2. Only if the new version changed the database (a migration), put the backup back:
+
+       docker compose stop
+       docker compose run --rm --no-deps -T api sh -c 'cat > /data/db.sqlite3 && rm -f /data/db.sqlite3-wal /data/db.sqlite3-shm' < backups/<file>.sqlite3
+
+3. `docker compose up -d --wait`
+
+While `IMAGE_TAG` names a commit, `update.sh` leaves that version in place. Set it back to `latest`
+once `main` is fixed.
+
+The data is in two volumes with fixed names, `storage-data` and `storage-static` (prefix:
+`VOLUME_PREFIX`), so it survives updates, re-creating the containers, and moving `deploy/` to another
+directory. Never run `docker compose down -v` on the server: it deletes them.
 
 ## Develop
 

@@ -1,0 +1,252 @@
+# Tests and builds every pull request and every push to main. On main, once everything has
+# passed, it also publishes the two images to GitHub Container Registry, for amd64 and arm64:
+#   ghcr.io/<owner>/<repo>-api and ghcr.io/<owner>/<repo>-web, tagged latest and the commit SHA.
+# The home server pulls them itself (deploy/update.sh); GitHub never connects to it.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A new push to a PR cancels the old run. On main, runs queue instead (a waiting one is
+  # replaced by a newer one), so a publish is never stopped halfway between the two images.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DEBUG: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pango and a font for WeasyPrint's label PDFs (the same packages as backend/Dockerfile), and
+      # the time zone database some tests need (the runner image has it; listed to make it explicit).
+      - name: Install system libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core tzdata
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          # The image's Python (python:3.13-slim). Unpinned, uv would pick the newest it can download,
+          # for which some wheels (onnxruntime) may not exist yet.
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # data/ holds the development database; it is not in git, and makemigrations warns without it.
+      - name: Check migrations are up to date
+        run: |
+          mkdir -p data
+          uv run python manage.py makemigrations --check --dry-run
+
+      # Tests use a fake embedder (settings.TESTING), so no search model is downloaded.
+      - name: Run tests
+        run: uv run python manage.py test
+
+      - name: Export the OpenAPI schema
+        run: uv run python manage.py export_openapi_schema --api inventory.api.api --indent 2 > ../openapi.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openapi
+          path: openapi.json
+          retention-days: 1
+
+  frontend:
+    name: Frontend build and schema check
+    needs: backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/* # the same line as node:lts-alpine in frontend/Dockerfile
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The schema the backend job just exported replaces the committed one; regenerating the
+      # client from it must change nothing, or someone forgot to regenerate after an API change.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openapi
+          path: .
+
+      - name: Regenerate the Angular API client
+        run: npm run api
+
+      - name: Fail if openapi.json or src/app/api is out of date
+        working-directory: .
+        run: |
+          changes=$(git status --porcelain -- openapi.json frontend/src/app/api)
+          if [ -n "$changes" ]; then
+            echo "$changes"
+            git --no-pager diff --stat -- openapi.json frontend/src/app/api
+            echo "::error::openapi.json or frontend/src/app/api is out of date. Run the two commands under 'After changing the API' in README.md and commit the result."
+            exit 1
+          fi
+
+      - name: Build
+        run: npm run build
+
+  # ---- Publishing: pushes to main only, after the tests and build above have passed. ----
+
+  image:
+    name: Image ${{ matrix.image }} (${{ matrix.arch }})
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, frontend]
+    # Each architecture builds natively (arm64 runners are free for public repositories), so
+    # nothing runs under emulation; the merge job below joins the two into one multi-arch tag.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [api, web]
+        arch: [amd64, arm64]
+        include:
+          - { image: api, context: backend }
+          - { image: web, context: frontend }
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Image name
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}-${IMAGE}" >> "$GITHUB_ENV"
+
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          labels: |
+            org.opencontainers.image.title=${{ github.event.repository.name }}-${{ matrix.image }}
+            org.opencontainers.image.licenses=MIT
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Pushed by digest only; the merge job puts the tags on. The api image downloads the search
+      # model while building; that layer only depends on pyproject.toml/uv.lock, so the GitHub
+      # Actions cache keeps it until the Python dependencies change.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/${{ matrix.arch }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }},mode=max
+
+      - name: Save digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish ${{ matrix.image }}
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        image: [api, web]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-${{ matrix.image }}-*
+          merge-multiple: true
+
+      - name: Image name
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}-${IMAGE}" >> "$GITHUB_ENV"
+
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest
+            type=sha,format=long,prefix=
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The annotations go on the multi-arch index itself, which is what the GHCR package page reads.
+      - name: Create the multi-arch tags
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          # shellcheck disable=SC2046
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            --annotation "index:org.opencontainers.image.source=$SOURCE" \
+            --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "index:org.opencontainers.image.licenses=MIT" \
+            --annotation "index:org.opencontainers.image.description=Household storage manager, ${IMAGE_NAME##*-} image" \
+            $(printf "$IMAGE_NAME@sha256:%s " *)
+
+      - name: Inspect
+        run: docker buildx imagetools inspect "$IMAGE_NAME:$GITHUB_SHA"

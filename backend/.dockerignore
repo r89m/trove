@@ -1,5 +1,13 @@
+# Only what the image needs: no local data, secrets, virtualenvs or caches.
 .venv
 data
 staticfiles
-__pycache__
+**/__pycache__
 models
+.ruff_cache
+.pytest_cache
+*.sqlite3*
+.env
+.env.*
+backups
+**/.DS_Store
