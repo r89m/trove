@@ -6,6 +6,7 @@ services:
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env}
       TZ: ${TZ:-Europe/London}
+      MCP_TOKEN: ${MCP_TOKEN:-}
       X_ACCEL_PREFIX: /protected-media
     volumes:
       - data:/data

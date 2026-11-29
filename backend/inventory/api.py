@@ -604,6 +604,11 @@ def search(request, q: str, location_id: int | None = None):
     what is inside it are searched.
     """
     within = set(get_object_or_404(Location, pk=location_id).descendant_ids()) if location_id is not None else None
+    return search_results(q, within)
+
+
+def search_results(q: str, within: set[int] | None = None) -> list[dict]:
+    """Search hits as SearchHit dicts, best first. Also used by the MCP server (inventory.mcp)."""
     hits = find(q, within)
     boxes = _boxes().in_bulk([h.pk for h in hits if h.type == "box"])
     locations = (

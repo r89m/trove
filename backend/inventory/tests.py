@@ -7,13 +7,15 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
-from django.test import Client, TestCase, override_settings
+from django.test import Client, TestCase, TransactionTestCase, override_settings
 from PIL import Image
 
 from . import search
 from .labels import box_label, location_label, render_label_html
 from .management.commands.seed_label_templates import TEMPLATES
-from .models import Box, Embedding, Item, LabelTemplate, Location, Photo, ShareLink, grid_cell, grid_ref, things_behind
+from .models import (
+    Box, Embedding, Item, LabelTemplate, Location, MoveEvent, Photo, ShareLink, grid_cell, grid_ref, things_behind,
+)
 
 
 def post(client, url, data=None):
@@ -643,13 +645,15 @@ class SearchTests(TestCase):
         self.client = Client()
         get_user_model().objects.create_user("sam", password="correct horse battery")
         self.client.login(username="sam", password="correct horse battery")
-        self.garage = Location.objects.create(name="Garage")
-        self.shelf = Location.objects.create(name="Shelf", kind="shelf", parent=self.garage)
-        self.loft = Location.objects.create(name="Loft")
-        self.tools = Box.objects.create(name="Tools", description="Hand tools", location=self.shelf)
+        # Fixed codes: codes are searched by prefix too, so a random one could match a short query
+        # such as "m4" or "scr" (about once in 150 runs, for a code starting M4) and add a result.
+        self.garage = Location.objects.create(name="Garage", code="G2222")
+        self.shelf = Location.objects.create(name="Shelf", kind="shelf", parent=self.garage, code="G3333")
+        self.loft = Location.objects.create(name="Loft", code="G4444")
+        self.tools = Box.objects.create(name="Tools", description="Hand tools", location=self.shelf, code="B2222")
         Item.objects.create(box=self.tools, name="Wood screws")
         Item.objects.create(box=self.tools, name="Screwdriver set")
-        self.craft = Box.objects.create(name="Craft supplies", location=self.loft)
+        self.craft = Box.objects.create(name="Craft supplies", location=self.loft, code="B3333")
         Item.objects.create(box=self.craft, name="Pinking shears")
         Item.objects.create(box=self.craft, name="Glue")
 
@@ -757,6 +761,16 @@ class SearchTests(TestCase):
         item.delete()
         self.assertFalse(Embedding.objects.filter(kind="item", object_id=item.pk).exists())
 
+    def test_vectors_are_never_cached_from_a_rolled_back_transaction(self):
+        # A rollback rolls back the id sequence too, so different vectors come back with the same
+        # row count and highest id, which is all the cache checks.
+        with transaction.atomic():
+            Item.objects.create(box=self.tools, name="Head torch")
+            self.assertEqual(self.found("flashlight"), [("Tools", ["Head torch"], True)])
+            transaction.set_rollback(True)
+        Item.objects.create(box=self.tools, name="Head lamp")
+        self.assertEqual(self.found("flashlight"), [])
+
     def test_related_results_are_capped(self):
         for n in range(search.RELATED_LIMIT + 3):
             Box.objects.create(name=f"Box {n}").items.create(name="Shears")
@@ -792,3 +806,295 @@ class SearchTests(TestCase):
         Item.objects.create(location=self.loft, name="Hacksaw")
         self.assertEqual(self.found("hacksaw")[0][0], "Loft")
         self.assertEqual(Embedding.objects.count(), Box.objects.count() + Location.objects.count() + Item.objects.count())
+
+
+@override_settings(SEARCH_EMBEDDER="inventory.tests.FakeEmbedder")
+class VectorCacheTests(TransactionTestCase):
+    """The vector cache as the server uses it: autocommit, with every change committed at once."""
+
+    def setUp(self):
+        search._embedders.clear()
+        search._vectors.clear()
+        self.tools = Box.objects.create(name="Tools", code="B2222")
+        Item.objects.create(box=self.tools, name="Wood screws")
+
+    def related(self, q):
+        return [(h.pk, sorted(h.item_ids)) for h in search.search(q) if h.related]
+
+    def test_cache_is_reused_and_follows_an_edit_of_the_newest_vector(self):
+        self.assertEqual(self.related("flashlight"), [])
+        torch = Item.objects.create(box=self.tools, name="Head torch")
+        self.assertEqual(self.related("flashlight"), [(self.tools.pk, [torch.pk])])
+        cached = search._vectors["matrix"]
+        self.related("flashlight")
+        self.assertIs(search._vectors["matrix"], cached)  # nothing changed, nothing reloaded
+
+        # The newest vector is dropped by the trigger and made again: same count, and SQLite
+        # would reuse the highest id but for AUTOINCREMENT, which this relies on.
+        newest = Embedding.objects.get(kind="item", object_id=torch.pk).pk
+        torch.name = "Head lamp"
+        torch.save()
+        self.assertEqual(self.related("flashlight"), [])
+        self.assertGreater(Embedding.objects.get(kind="item", object_id=torch.pk).pk, newest)
+
+
+MCP_TOKEN = "test-token-for-mcp"
+MODERN = "2026-07-28"
+
+
+@override_settings(MCP_TOKEN=MCP_TOKEN, PUBLIC_URL="https://storage.example.com",
+                   SEARCH_EMBEDDER="inventory.tests.FakeEmbedder")
+class McpTests(TestCase):
+    """The read-only MCP server at /api/mcp (inventory/mcp.py), in both protocol eras."""
+
+    def setUp(self):
+        search._embedders.clear()
+        search._vectors.clear()
+        user = get_user_model().objects.create_user("sam", password="correct horse battery")
+        self.garage = Location.objects.create(name="Garage")
+        self.unit = Location.objects.create(name="Tool unit", kind="unit", parent=self.garage, position=1)
+        self.front = Location.objects.create(name="Front", kind="other", parent=self.unit, grid_columns=2, grid_rows=2)
+        self.back = Location.objects.create(name="Back", kind="other", parent=self.unit, grid_columns=2, grid_rows=2)
+        self.front.behind = self.back
+        self.front.save()
+        self.tools = Box.objects.create(name="Tools", description="Hand tools", location=self.front, position=3)
+        Item.objects.create(box=self.tools, name="Wood screws", quantity=200, notes="4x40mm")
+        Item.objects.create(box=self.tools, name="Screwdriver set")
+        self.spares = Box.objects.create(name="Spares", location=self.back, position=3)
+        self.craft = Box.objects.create(name="Craft supplies")
+        Item.objects.create(box=self.craft, name="Pinking shears")
+        Item.objects.create(location=self.garage, name="Lawn mower")
+        MoveEvent.objects.create(box=self.tools, to_location=self.front, to_path=self.front.path, moved_by=user)
+
+    # ------------------------------------------------ helpers
+
+    def post(self, body, headers=None, token=MCP_TOKEN, raw=False, **extra):
+        headers = {"Accept": "application/json, text/event-stream", **(headers or {})}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        data = body if raw else json.dumps(body)
+        return Client().post("/api/mcp", data, content_type="application/json", headers=headers, **extra)
+
+    def legacy(self, method, params=None, version="2025-11-25", rid=1):
+        message = {"jsonrpc": "2.0", "id": rid, "method": method}
+        if params is not None:
+            message["params"] = params
+        return self.post(message, {"MCP-Protocol-Version": version} if version else {})
+
+    def modern(self, method, params=None, headers=None, version=MODERN, rid=1):
+        params = {**(params or {}), "_meta": {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }}
+        sent = {"MCP-Protocol-Version": version, "Mcp-Method": method}
+        if method == "tools/call":
+            sent["Mcp-Name"] = params["name"]
+        sent.update(headers or {})
+        return self.post({"jsonrpc": "2.0", "id": rid, "method": method, "params": params},
+                         {k: v for k, v in sent.items() if v is not None})
+
+    def tool(self, name, **arguments):
+        r = self.legacy("tools/call", {"name": name, "arguments": arguments})
+        self.assertEqual(r.status_code, 200, r.content)
+        result = r.json()["result"]
+        return result["content"][0]["text"], result["isError"]
+
+    # ------------------------------------------------ access
+
+    @override_settings(MCP_TOKEN="")
+    def test_disabled_without_a_token(self):
+        self.assertEqual(self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code, 404)
+        self.assertEqual(Client().get("/api/mcp").status_code, 404)
+
+    def test_missing_or_wrong_token_is_401(self):
+        for token in (None, "wrong", "", MCP_TOKEN + "x"):
+            r = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, token=token)
+            self.assertEqual(r.status_code, 401, token)
+            self.assertIn("Bearer", r["WWW-Authenticate"])
+        r = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, token=None,
+                      headers={"Authorization": f"Basic {MCP_TOKEN}"})
+        self.assertEqual(r.status_code, 401)
+        # A browser session is no substitute for the token, and no cookie is ever set.
+        c = Client()
+        c.login(username="sam", password="correct horse battery")
+        self.assertEqual(c.post("/api/mcp", "{}", content_type="application/json").status_code, 401)
+        self.assertNotIn("Set-Cookie", self.legacy("tools/list").headers)
+
+    def test_foreign_origin_is_403(self):
+        r = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, {"Origin": "https://evil.example"})
+        self.assertEqual(r.status_code, 403)
+        r = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, {"Origin": "https://storage.example.com"})
+        self.assertEqual(r.status_code, 200)
+
+    def test_get_and_delete_are_405_and_trailing_slash_does_not_redirect(self):
+        auth = {"Authorization": f"Bearer {MCP_TOKEN}"}
+        self.assertEqual(Client().get("/api/mcp", headers=auth).status_code, 405)
+        self.assertEqual(Client().delete("/api/mcp", headers=auth).status_code, 405)
+        r = Client().post("/api/mcp/", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+                          content_type="application/json", headers=auth)
+        self.assertEqual((r.status_code, r.json()["result"]), (200, {}))
+
+    # ------------------------------------------------ legacy era (initialize handshake)
+
+    def test_initialize_and_initialized_notification(self):
+        r = self.legacy("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                       "clientInfo": {"name": "t", "version": "1"}}, version=None)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["Content-Type"], "application/json")
+        self.assertNotIn("Mcp-Session-Id", r.headers)
+        result = r.json()["result"]
+        self.assertEqual(result["protocolVersion"], "2025-06-18")
+        self.assertEqual(result["capabilities"], {"tools": {"listChanged": False}})
+        self.assertIn("Locations are fixed places", result["instructions"])
+        # An unknown version is answered with the newest one this server speaks.
+        r = self.legacy("initialize", {"protocolVersion": "2099-01-01", "capabilities": {}}, version=None)
+        self.assertEqual(r.json()["result"]["protocolVersion"], "2025-11-25")
+
+        r = self.post({"jsonrpc": "2.0", "method": "notifications/initialized"}, {"MCP-Protocol-Version": "2025-06-18"})
+        self.assertEqual((r.status_code, r.content), (202, b""))
+
+    def test_tools_list(self):
+        r = self.legacy("tools/list")
+        tools = {t["name"]: t for t in r.json()["result"]["tools"]}
+        self.assertEqual(set(tools), {"list_inventory", "search", "get_box", "get_location"})
+        for tool in tools.values():
+            self.assertTrue(tool["annotations"]["readOnlyHint"])
+            self.assertEqual(tool["inputSchema"]["type"], "object")
+        self.assertEqual(tools["get_box"]["inputSchema"]["required"], ["code"])
+        self.assertNotIn("resultType", r.json()["result"])
+
+    def test_protocol_version_header(self):
+        self.assertEqual(self.legacy("tools/list", version=None).status_code, 200)  # assumed 2025-03-26
+        r = self.legacy("tools/list", version="1999-01-01")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.json()["error"]["code"], -32022)
+        self.assertIn(MODERN, r.json()["error"]["data"]["supported"])
+        # The modern version claimed in the header but missing from the body.
+        r = self.legacy("tools/list", version=MODERN)
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (400, -32020))
+
+    def test_unknown_method_and_tool(self):
+        r = self.legacy("resources/list")
+        self.assertEqual((r.status_code, r.json()["error"]["code"], r.json()["id"]), (200, -32601, 1))
+        r = self.legacy("tools/call", {"name": "delete_everything", "arguments": {}})
+        self.assertEqual(r.json()["error"]["code"], -32602)
+
+    def test_malformed_messages(self):
+        r = self.post("{not json", raw=True)
+        self.assertEqual((r.status_code, r.json()["error"]["code"], r.json()["id"]), (400, -32700, None))
+        r = self.post([{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}])
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (400, -32600))
+        for body in ({"id": 1, "method": "tools/list"}, "x", {"jsonrpc": "2.0", "id": None, "method": "ping"},
+                     {"jsonrpc": "2.0", "id": 1, "method": "ping", "params": []}):
+            self.assertEqual(self.post(body).status_code, 400, body)
+        r = Client().post("/api/mcp", "x", content_type="text/plain", headers={"Authorization": f"Bearer {MCP_TOKEN}"})
+        self.assertEqual(r.status_code, 415)
+        # A client's response to us (we never ask) is simply accepted.
+        self.assertEqual(self.post({"jsonrpc": "2.0", "id": 5, "result": {}}).status_code, 202)
+
+    # ------------------------------------------------ modern era (2026-07-28, stateless)
+
+    def test_modern_discover_list_and_call(self):
+        r = self.modern("server/discover")
+        self.assertEqual(r.status_code, 200, r.content)
+        result = r.json()["result"]
+        self.assertEqual(result["resultType"], "complete")
+        self.assertIn(MODERN, result["supportedVersions"])
+        self.assertEqual(result["capabilities"], {"tools": {}})
+        self.assertIn("ttlMs", result)
+        self.assertEqual(result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "storage-inventory")
+        result = self.modern("tools/list").json()["result"]
+        self.assertEqual((len(result["tools"]), result["cacheScope"]), (4, "private"))
+        r = self.modern("tools/call", {"name": "get_box", "arguments": {"code": self.tools.code}})
+        self.assertIn("Wood screws x200 (4x40mm)", r.json()["result"]["content"][0]["text"])
+        # A non-ASCII tool name would travel base64-wrapped; the wrapping is undone before comparing.
+        r = self.modern("tools/call", {"name": "get_box", "arguments": {"code": self.tools.code}},
+                        {"Mcp-Name": "=?base64?Z2V0X2JveA==?="})
+        self.assertEqual(r.status_code, 200)
+
+    def test_modern_header_checks_and_errors(self):
+        for headers in ({"MCP-Protocol-Version": None}, {"MCP-Protocol-Version": "2025-11-25"},
+                        {"Mcp-Method": None}, {"Mcp-Method": "tools/call"}):
+            r = self.modern("tools/list", headers=headers)
+            self.assertEqual((r.status_code, r.json()["error"]["code"]), (400, -32020), headers)
+        r = self.modern("tools/call", {"name": "get_box", "arguments": {"code": "X"}}, {"Mcp-Name": "search"})
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (400, -32020))
+        r = self.modern("tools/list", version="2099-01-01")
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (400, -32022))
+        self.assertEqual(r.json()["error"]["data"]["requested"], "2099-01-01")
+        r = self.modern("ping")  # removed in 2026-07-28
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (404, -32601))
+        r = self.modern("tools/call", {"name": "nope", "arguments": {}})
+        self.assertEqual(r.json()["error"]["code"], -32602)
+
+    # ------------------------------------------------ tools
+
+    def test_list_inventory(self):
+        text, error = self.tool("list_inventory")
+        self.assertFalse(error)
+        lines = text.splitlines()
+        self.assertIn("Inventory: 4 locations, 3 boxes, 4 items.", lines[0])
+        self.assertIn(f"[{self.garage.code}] Garage (room): Lawn mower", lines)
+        self.assertIn(f"  [{self.unit.code}] Tool unit (slot 1; unit)", lines)
+        self.assertIn(f"    [{self.front.code}] Front (other; grid 2 wide x 2 high; in front of Back)", lines)
+        self.assertIn(f'      [{self.tools.code}] BOX Tools (cell A2; "Hand tools"; behind it: Spares): '
+                      "Screwdriver set; Wood screws x200 (4x40mm)", lines)
+        self.assertIn(f"      [{self.spares.code}] BOX Spares (cell A2): empty", lines)
+        self.assertEqual(lines[-2:], ["Boxes with no location:", f"  [{self.craft.code}] BOX Craft supplies: Pinking shears"])
+
+    def test_search(self):
+        text, error = self.tool("search", query="screws")
+        self.assertFalse(error)
+        self.assertIn(f"[{self.tools.code}] BOX Tools - in Garage › Tool unit › Front, cell A2", text)
+        self.assertIn("matching contents: Screwdriver set; Wood screws", text)
+        text, _ = self.tool("search", query="scissors")
+        self.assertIn("Craft supplies - in no location", text)
+        self.assertIn("related by meaning", text)
+        text, _ = self.tool("search", query="screws", within=self.back.code)
+        self.assertIn("No matches", text)
+        self.assertIn("list_inventory", text)
+        text, error = self.tool("search", query="screws", within="ZZZZZ")
+        self.assertTrue(error)
+        text, error = self.tool("search")
+        self.assertTrue(error)
+
+    def test_get_box(self):
+        text, error = self.tool("get_box", code=self.tools.code.lower())
+        self.assertFalse(error)
+        self.assertIn(f"Link: https://storage.example.com/box/{self.tools.code}", text)
+        self.assertIn(f"Location: Garage › Tool unit › Front [{self.front.code}], cell A2", text)
+        self.assertIn(f"Behind it: Spares [{self.spares.code}]", text)
+        self.assertIn("- Wood screws x200 (4x40mm)", text)
+        self.assertIn("-> Garage › Tool unit › Front by sam", text)
+        text, _ = self.tool("get_box", code=self.spares.code)
+        self.assertIn(f"In front of it: Tools [{self.tools.code}]", text)
+
+    def test_get_location(self):
+        text, error = self.tool("get_location", code=self.front.code)
+        self.assertFalse(error)
+        self.assertIn(f"Link: https://storage.example.com/location/{self.front.code}", text)
+        self.assertIn("Path: Garage › Tool unit › Front", text)
+        self.assertIn(f"Behind it: Back [{self.back.code}]", text)
+        self.assertIn(f"- [{self.tools.code}] BOX Tools (cell A2): Screwdriver set; Wood screws", text)
+        text, _ = self.tool("get_location", code=self.garage.code)
+        self.assertIn("- Lawn mower", text)
+        self.assertIn("[2 box(es) inside]", text)
+
+    def test_unknown_codes_are_tool_errors(self):
+        text, error = self.tool("get_box", code="ZZZZZ")
+        self.assertTrue(error)
+        self.assertIn("No box has the code 'ZZZZZ'", text)
+        text, error = self.tool("get_box", code=self.garage.code)
+        self.assertTrue(error)
+        self.assertIn("use get_location", text)
+        text, error = self.tool("get_location", code=self.tools.code)
+        self.assertIn("use get_box", text)
+        self.assertTrue(self.tool("get_location")[1])
+
+    def test_read_only(self):
+        counts = (Location.objects.count(), Box.objects.count(), Item.objects.count(), MoveEvent.objects.count())
+        for name, args in (("list_inventory", {}), ("search", {"query": "screws"}),
+                           ("get_box", {"code": self.tools.code}), ("get_location", {"code": self.unit.code})):
+            self.tool(name, **args)
+        self.assertEqual(counts, (Location.objects.count(), Box.objects.count(), Item.objects.count(),
+                                  MoveEvent.objects.count()))

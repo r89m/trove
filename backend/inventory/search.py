@@ -164,17 +164,37 @@ def _missing_embeddings(model: str) -> bool:
 _vectors: dict = {}
 
 
-def _all_vectors(model: str):
-    """(keys, matrix) of every stored vector, cached until the table changes."""
+def _load_vectors(model: str):
     import numpy as np
 
+    rows = list(Embedding.objects.filter(model=model).values_list("kind", "object_id", "vector"))
+    keys = [(kind, pk) for kind, pk, _ in rows]
+    matrix = np.array([np.frombuffer(v, dtype=np.float32) for *_, v in rows], dtype=np.float32)
+    return keys, matrix
+
+
+def _all_vectors(model: str):
+    """(keys, matrix) of every stored vector, cached per process until the table changes.
+
+    The cache is keyed on (model, row count, highest id). That pins down what is in the table
+    because rows are only ever inserted or deleted, never changed, and the id is AUTOINCREMENT:
+    SQLite never hands out an id again, even after the highest row is deleted, so any insert
+    raises the highest id and deletes alone lower the count. Every search checks the key, so each
+    worker sees the others' changes as soon as they are committed.
+
+    The exception is a rollback, which rolls the id sequence back too, so that rows nobody else
+    ever saw can come back with the same ids and different vectors. So the cache only ever holds
+    committed data: inside a transaction (a test, or any caller's atomic block) it is not used.
+    """
+    if not connection.get_autocommit():
+        return _load_vectors(model)
     with connection.cursor() as c:
         c.execute("SELECT count(*), max(id) FROM inventory_embedding WHERE model = %s", [model])
         version = (model, *c.fetchone())
     if _vectors.get("version") != version:
-        rows = list(Embedding.objects.filter(model=model).values_list("kind", "object_id", "vector"))
-        keys = [(kind, pk) for kind, pk, _ in rows]
-        matrix = np.array([np.frombuffer(v, dtype=np.float32) for *_, v in rows], dtype=np.float32)
+        # Loaded after the key was read, so never older than it; if another worker commits in
+        # between, the key is merely out of date and the next search loads again.
+        keys, matrix = _load_vectors(model)
         _vectors.update(version=version, keys=keys, matrix=matrix)
     return _vectors["keys"], _vectors["matrix"]
 
@@ -277,7 +297,8 @@ def _keyword_hits(q: str, parents: dict[int, int | None], box_locations: dict[in
             if hit is None:
                 hits.append(hit := Hit(kind, pk))
             hit.score += 1000
-    hits.sort(key=lambda h: -h.score)
+    # Ties in a fixed order, not that of the set they came from (which varies with PYTHONHASHSEED).
+    hits.sort(key=lambda h: (-h.score, h.type, h.pk))
     return hits
 
 
@@ -313,7 +334,7 @@ def _related_hits(q: str, exclude: set[tuple[str, int]]) -> list[Hit]:
         hit.score = max(hit.score, score)
         if kind == "item":
             hit.item_ids.add(pk)
-    return sorted(hits.values(), key=lambda h: -h.score)
+    return sorted(hits.values(), key=lambda h: (-h.score, h.type, h.pk))
 
 
 # ---------------------------------------------------------------- search

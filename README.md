@@ -51,6 +51,39 @@ related results locally, download the model once into `backend/models/`:
 
     cd backend && uv run python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='models')"
 
+## Ask a local LLM (MCP)
+
+The `api` container can also serve the inventory to an LLM over the
+[Model Context Protocol](https://modelcontextprotocol.io), so a local model can answer
+"where are my scissors?" by reading it. It is **read-only**: there are no tools that change anything.
+
+Turn it on by setting a token in `.env` and restarting (`docker compose up -d`):
+
+    MCP_TOKEN=...             # generate with: openssl rand -hex 32
+
+Without `MCP_TOKEN` the endpoint does not exist (404). The server is at `<PUBLIC_URL>/api/mcp`
+(Streamable HTTP; plain JSON responses, no sessions; both the current stateless protocol,
+2026-07-28, and the older `initialize`-handshake versions 2025-03-26 to 2025-11-25). Point any MCP
+client at it with the token as a bearer header, e.g.:
+
+    {
+      "mcpServers": {
+        "storage": {
+          "type": "http",
+          "url": "https://storage.example.com/api/mcp",
+          "headers": { "Authorization": "Bearer <MCP_TOKEN>" }
+        }
+      }
+    }
+
+The URL is only as reachable as the app itself: on your network, or through whatever remote access
+you already use for it. Anyone with the token can read the whole inventory, so treat it like a
+password; requests from a browser on another site are refused.
+
+Tools: `list_inventory` (the whole inventory as compact text, about 3,300 tokens for 40 boxes and
+300 items, so the model can reason over categories that search cannot match), `search` (the
+same search as the app), `get_box` and `get_location` (full detail by code, with a link into the app).
+
 ## Slots, grids and depth
 
 Everything directly inside a location (child locations and boxes) can have a numbered slot,
