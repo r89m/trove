@@ -1,5 +1,5 @@
 import { DatePipe } from '@angular/common';
-import { Component, computed, effect, inject, input, signal } from '@angular/core';
+import { Component, ElementRef, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { Api } from '../api/api';
@@ -11,9 +11,10 @@ import { errorText } from '../session';
 import { ContentsCard } from '../components/contents-card';
 import { LabelPrint } from '../components/label-print';
 import { PhotosCard } from '../components/photos-card';
+import { Placement, SlotGrid, savePlacements } from '../components/slot-grid';
 
 @Component({
-  imports: [FormsModule, DatePipe, RouterLink, LabelPrint, ContentsCard, PhotosCard],
+  imports: [FormsModule, DatePipe, RouterLink, LabelPrint, ContentsCard, PhotosCard, SlotGrid],
   template: `
     @if (error()) {
       <p class="error">{{ error() }}</p>
@@ -50,6 +51,26 @@ import { PhotosCard } from '../components/photos-card';
                 }
               </select>
             </label>
+            <div class="row">
+              <span class="grow muted">{{ b.grid_ref === null ? 'Not in a cell yet: see the grid and drag it into place.' : 'In cell ' + b.grid_ref + ': see it on the grid or drag it elsewhere.' }}</span>
+              <button [class.primary]="b.grid_ref === null" (click)="openGrid()">Choose on grid</button>
+            </div>
+            <!-- Rearrange the box's location here, with this box picked out; closing reloads the box. -->
+            <dialog #placer class="placer" [attr.aria-label]="'Place ' + b.name + ' in ' + grid.name"
+              (close)="closeGrid()" (pointerdown)="pointerDown($event)" (click)="backdropClick($event)">
+              <div class="inner">
+                <div class="row">
+                  <h2 class="grow">Place {{ b.name }} in {{ grid.name }}</h2>
+                  <button class="primary" (click)="placer.close()">Done</button>
+                </div>
+                @if (placeError()) {
+                  <p class="error">{{ placeError() }}</p>
+                }
+                @if (placing()) {
+                  <app-slot-grid [location]="grid" [arrangeOnly]="true" [highlight]="me()" (place)="place(grid.code, $event)" />
+                }
+              </div>
+            </dialog>
           }
         } @else if (b.location_id !== null) {
           <label class="row">
@@ -115,6 +136,14 @@ import { PhotosCard } from '../components/photos-card';
   styles: `
     .name { font-size: 1.25rem; font-weight: 600; }
     .slot { width: 6.5em; }
+    dialog.placer {
+      /* Held at the top, so the grid stays put while the cell panel opens and closes below it. */
+      width: min(720px, calc(100vw - 16px)); max-width: none; max-height: calc(100dvh - 16px); margin: 8px auto auto; padding: 0;
+      border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--text); overscroll-behavior: contain;
+    }
+    dialog.placer::backdrop { background: rgb(0 0 0 / .45); }
+    .placer .inner { padding: 14px; }
+    .placer h2 { margin: 0; }
   `,
 })
 export class BoxPage {
@@ -133,10 +162,18 @@ export class BoxPage {
   protected copied = signal('');
   protected name = '';
   protected description = '';
+  private placer = viewChild<ElementRef<HTMLDialogElement>>('placer');
+  /** Whether the grid dialog is open (its grid is only built then). */
+  protected placing = signal(false);
+  protected placeError = signal('');
+  protected me = computed(() => (this.box() ? { type: 'box' as const, code: this.box()!.code } : null));
+  private downOutside = false;
 
   constructor() {
     effect(() => {
       const code = this.code();
+      // Following a link out of the grid dialog to another box keeps this page, so close it.
+      untracked(() => this.placer()?.nativeElement.close());
       this.run(async () => {
         this.show(await this.api.invoke(getBox, { code }));
         this.shares.set(await this.api.invoke(listShares, { box_code: code }));
@@ -158,6 +195,47 @@ export class BoxPage {
   protected cellText(grid: LocationDetail, position: number, ref: string) {
     const others = grid.slots.filter((s) => s.position === position && s.grid_ref && s.code !== this.code().toUpperCase());
     return others.length ? `${ref} · ${others.map((s) => s.name).join(', ')}` : ref;
+  }
+
+  protected openGrid() {
+    this.placeError.set('');
+    this.placing.set(true);
+    this.placer()?.nativeElement.showModal();
+  }
+
+  protected closeGrid() {
+    if (!this.placing()) return;
+    this.placing.set(false);
+    // The cell, what is behind and in front, and the label all follow from the box.
+    this.run(this.reload);
+  }
+
+  /** Whether a pointer event is on the backdrop rather than the dialog (or its scrollbar). */
+  protected outside(event: MouseEvent) {
+    const r = this.placer()!.nativeElement.getBoundingClientRect();
+    return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+  }
+
+  // A method, not an assignment in the template: a handler that yields false cancels the event (and with it the drag).
+  protected pointerDown(event: PointerEvent) {
+    this.downOutside = this.outside(event);
+  }
+
+  /** Closes on a click that starts and ends on the backdrop; a drag let go there is not one. */
+  protected backdropClick(event: MouseEvent) {
+    if (this.downOutside && event.target === this.placer()!.nativeElement && this.outside(event)) {
+      this.placer()!.nativeElement.close();
+    }
+  }
+
+  protected place(code: string, placements: Placement[]) {
+    savePlacements(this.api, code, placements).then(
+      (grid) => {
+        this.parentGrid.set(grid);
+        this.placeError.set('');
+      },
+      (e) => this.placeError.set(errorText(e)),
+    );
   }
 
   private show(box: BoxDetail) {

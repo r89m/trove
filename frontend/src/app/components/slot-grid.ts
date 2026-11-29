@@ -1,13 +1,21 @@
 import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList, CdkDropListGroup } from '@angular/cdk/drag-drop';
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, input, linkedSignal, output, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { Api } from '../api/api';
+import { setSlotPositions } from '../api/functions';
 import { CellOut, LocationDetail, SlotOut } from '../api/models';
 
 /** A slot moved to a position, or taken out of the grid (null). */
 export interface Placement {
   slot: SlotOut;
   position: number | null;
+}
+
+/** Saved in one request, so a swap happens whole or not at all. Returns the location as it now is. */
+export function savePlacements(api: Api, code: string, placements: Placement[]) {
+  const body = placements.map(({ slot, position }) => ({ type: slot.type, code: slot.code, position }));
+  return api.invoke(setSlotPositions, { code, body });
 }
 
 interface Cell extends CellOut {
@@ -21,7 +29,8 @@ type DropData = number | null;
  * What is inside a location with a grid, laid out cell by cell. Cell references come from the API.
  * Tapping an empty cell offers the things not yet placed; in Rearrange mode things can be dragged
  * between cells and "Not placed", and any cell can be opened to move or take out what is in it
- * without dragging.
+ * without dragging. Given a thing to highlight (the box page's "Choose on grid"), it stands out, comes
+ * first in "Not placed", and tapping an empty cell while rearranging puts it straight there.
  */
 @Component({
   selector: 'app-slot-grid',
@@ -29,10 +38,17 @@ type DropData = number | null;
   template: `
     <div class="row head">
       <p class="muted grow">
-        {{ arranging() ? 'Drag things between cells (on a phone, press and hold first), or tap a cell to move or take out what is in it.' : 'Tap an empty cell to put something there.' }}
-        The cell is printed on each label.
+        @if (arranging() && mine(); as m) {
+          Drag <strong>{{ m.name }}</strong> to its cell (on a phone, press and hold first), or tap an empty cell to put it there.
+          Dropping it on a full cell swaps the two. Tap a full cell to move or take out what is in it.
+        } @else {
+          {{ arranging() ? 'Drag things between cells (on a phone, press and hold first), or tap a cell to move or take out what is in it.' : 'Tap an empty cell to put something there.' }}
+          The cell is printed on each label.
+        }
       </p>
-      <button (click)="arranging.set(!arranging()); picked.set(null)">{{ arranging() ? 'Done' : 'Rearrange' }}</button>
+      @if (!arrangeOnly()) {
+        <button (click)="arranging.set(!arranging()); picked.set(null)">{{ arranging() ? 'Done' : 'Rearrange' }}</button>
+      }
     </div>
 
     <div cdkDropListGroup>
@@ -49,12 +65,12 @@ type DropData = number | null;
                 <!-- Dropping on an occupied cell swaps; the drag preview stands in for what moves. -->
                 <button class="cell arrange" cdkDropList cdkDropListSortingDisabled [cdkDropListData]="cell.position"
                   [class.empty]="!cell.slots.length" [class.shared]="cell.slots.length > 1" [class.picked]="picked() === cell.position"
-                  [class.over]="over() === cell.position"
+                  [class.over]="over() === cell.position" [class.mine]="has(cell.slots)"
                   [attr.aria-label]="cell.grid_ref + ': ' + (cell.slots.length ? names(cell.slots) : 'empty')"
                   (cdkDropListEntered)="over.set(cell.position)" (cdkDropListExited)="leave(cell.position)"
                   (cdkDropListDropped)="drop($event)" (click)="pick(cell.position, $event)">
                   @for (s of cell.slots; track s.type + s.code) {
-                    <span class="thing" cdkDrag [cdkDragData]="s" [cdkDragStartDelay]="{ touch: 300, mouse: 0 }"
+                    <span class="thing" [class.mine]="isMine(s)" cdkDrag [cdkDragData]="s" [cdkDragStartDelay]="{ touch: 300, mouse: 0 }"
                       (cdkDragStarted)="over.set(cell.position)" (cdkDragEnded)="dragEnded()">
                       <span class="name">{{ s.name }}</span>
                     </span>
@@ -119,7 +135,7 @@ type DropData = number | null;
         <ul class="plain drop" cdkDropList cdkDropListSortingDisabled [cdkDropListData]="null" [class.over]="over() === null"
           (cdkDropListEntered)="over.set(null)" (cdkDropListExited)="leave(null)" (cdkDropListDropped)="drop($event)">
           @for (s of notPlaced(); track s.type + s.code) {
-            <li cdkDrag [cdkDragData]="s" (cdkDragStarted)="over.set(null)" (cdkDragEnded)="dragEnded()">
+            <li cdkDrag [class.mine]="isMine(s)" [cdkDragData]="s" (cdkDragStarted)="over.set(null)" (cdkDragEnded)="dragEnded()">
               <span class="grip" cdkDragHandle aria-hidden="true" title="Drag into a cell">⠿</span>
               <a class="grow" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">{{ s.name }}</a>
               <span class="muted">{{ s.type === 'box' ? 'box' : s.kind }}</span>
@@ -154,7 +170,7 @@ type DropData = number | null;
 
     <ng-template #contents let-cell>
       @for (s of cell.slots; track s.type + s.code) {
-        <a class="thing" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">
+        <a class="thing" [class.mine]="isMine(s)" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">
           @if (s.cover_photo_url && cell.slots.length === 1) { <img [src]="s.cover_photo_url" alt="" loading="lazy" /> }
           <span class="name">{{ s.name }}</span>
         </a>
@@ -208,19 +224,32 @@ type DropData = number | null;
     }
     li.cdk-drag-preview { display: flex; gap: 8px; align-items: center; font-size: 1rem; }
     .cdk-drag-placeholder { opacity: .35; }
+    /* The thing being placed from the box page. */
+    .cell.mine { border: 2px solid var(--accent); }
+    .thing.mine { background: var(--accent); color: var(--accent-text); border-radius: 4px; padding: 2px 4px; font-weight: 600; }
+    a.thing.mine .name { color: inherit; }
+    li.mine { background: color-mix(in srgb, var(--accent) 16%, var(--card)); border-radius: 6px; padding-left: 6px; font-weight: 600; }
   `,
 })
 export class SlotGrid {
   readonly location = input.required<LocationDetail>();
+  /** Start in Rearrange mode and stay there (no Rearrange/Done button). */
+  readonly arrangeOnly = input(false);
+  /** The thing being placed, highlighted wherever it is. */
+  readonly highlight = input<Pick<SlotOut, 'type' | 'code'> | null>(null);
   /** Placements to save together, e.g. both halves of a swap. */
   readonly place = output<Placement[]>();
-  protected arranging = signal(false);
+  protected arranging = linkedSignal(() => this.arrangeOnly());
   protected picked = signal<number | null>(null);
   /** The cell (or null for "Not placed") a dragged thing would land in; undefined when not dragging. */
   protected over = signal<DropData | undefined>(undefined);
   private dragEndedAt = 0;
 
-  protected notPlaced = computed(() => this.location().slots.filter((s) => s.grid_ref === null));
+  protected mine = computed(() => this.location().slots.find((s) => this.isMine(s)));
+  /** Not in a cell; the highlighted thing first. */
+  protected notPlaced = computed(() =>
+    this.location().slots.filter((s) => s.grid_ref === null).sort((a, b) => +this.isMine(b) - +this.isMine(a)),
+  );
   /** Column letters, taken from the API's references for the first row. */
   protected columns = computed(() =>
     this.location().cells.slice(0, this.location().grid_columns ?? 0).map((c) => c.grid_ref.replace(/\d+$/, '')),
@@ -237,6 +266,15 @@ export class SlotGrid {
     return rows;
   });
   protected pickedCell = computed(() => this.cells().find((c) => c.position === this.picked()));
+
+  protected isMine(slot: SlotOut) {
+    const h = this.highlight();
+    return !!h && slot.type === h.type && slot.code === h.code;
+  }
+
+  protected has(slots: SlotOut[]) {
+    return slots.some((s) => this.isMine(s));
+  }
 
   protected names(slots: SlotOut[]) {
     return slots.map((s) => s.name).join(', ');
@@ -259,6 +297,13 @@ export class SlotGrid {
     // A mouse drag that ends where it started still clicks the cell; that is not a tap.
     // (Keyboard clicks have no detail, so Enter and Space always get through.)
     if (event?.detail && Date.now() - this.dragEndedAt < 300) return;
+    // Placing a highlighted thing: an empty cell takes it at once; a full one opens as usual.
+    const mine = this.mine();
+    if (mine && this.arranging() && !this.cells().find((c) => c.position === position)?.slots.length) {
+      this.picked.set(null);
+      this.place.emit([{ slot: mine, position }]);
+      return;
+    }
     this.picked.set(this.picked() === position ? null : position);
   }
 

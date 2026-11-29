@@ -8,7 +8,7 @@ import { BoxCard } from '../components/box-card';
 import { ContentsCard } from '../components/contents-card';
 import { LabelPrint } from '../components/label-print';
 import { PhotosCard } from '../components/photos-card';
-import { Placement, SlotGrid } from '../components/slot-grid';
+import { Placement, SlotGrid, savePlacements } from '../components/slot-grid';
 import { errorText } from '../session';
 
 /** Everything in one location, reached by its permanent link. */
@@ -213,11 +213,9 @@ export class LocationPage {
     await this.reload();
   }
 
-  /** Saved in one request, so a swap happens whole or not at all. */
   place(placements: Placement[]) {
     this.run(async () => {
-      const body = placements.map(({ slot, position }) => ({ type: slot.type, code: slot.code, position }));
-      this.location.set(await this.api.invoke(setSlotPositions, { code: this.code(), body }));
+      this.location.set(await savePlacements(this.api, this.code(), placements));
     });
   }
 
