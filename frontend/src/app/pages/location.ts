@@ -10,21 +10,24 @@ import { BoxCard } from '../components/box-card';
 import { ContentsCard } from '../components/contents-card';
 import { LabelPrint } from '../components/label-print';
 import { PhotoGallery } from '../components/photo-gallery';
-import { PhotosCard } from '../components/photos-card';
+import { PhotoUpload } from '../components/photo-upload';
+import { PhotosPanel } from '../components/photos-panel';
 import { Placement, SlotGrid, savePlacements } from '../components/slot-grid';
 import { errorText } from '../session';
 
 /** The page's tabs, by the value of the `tab` query parameter; Overview has none. */
 const TABS = [
   { id: 'overview', name: 'Overview', param: null },
-  { id: 'labels', name: 'Labels', param: 'labels' },
+  { id: 'photos', name: 'Photos', param: 'photos' },
   { id: 'settings', name: 'Settings', param: 'settings' },
 ] as const;
 type Tab = (typeof TABS)[number]['id'];
+/** Old addresses still in use, e.g. bookmarks: the labels now live in Settings. */
+const RENAMED = new Map<string | undefined, Tab>([['labels', 'settings']]);
 
 /** Everything in one location, reached by its permanent link. */
 @Component({
-  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, PhotoGallery, PhotosCard, SlotGrid],
+  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, PhotoGallery, PhotoUpload, PhotosPanel, SlotGrid],
   template: `
     @if (error()) {
       <p class="error">{{ error() }}</p>
@@ -42,13 +45,19 @@ type Tab = (typeof TABS)[number]['id'];
       <!-- Links, not a tablist: each section has its own address, so back, reload and sharing work. -->
       <nav class="tabs" aria-label="Sections of this location">
         @for (t of tabs; track t.id) {
-          <a [routerLink]="[]" [queryParams]="{ tab: t.param }" [attr.aria-current]="current() === t.id ? 'page' : null">{{ t.name }}</a>
+          <a [routerLink]="[]" [queryParams]="{ tab: t.param }" [attr.aria-current]="current() === t.id ? 'page' : null">
+            {{ t.name }}@if (t.id === 'photos' && l.photos.length) { ({{ l.photos.length }}) }
+          </a>
         }
       </nav>
 
       @switch (current()) {
         @case ('overview') {
-          <app-photo-gallery [photos]="l.photos" />
+          @if (l.photos.length) {
+            <app-photo-gallery [photos]="l.photos" />
+          } @else {
+            <app-photo-upload class="first" look="prompt" [owner]="owner()" (changed)="reload()" />
+          }
 
           @if (l.grid_columns) {
             <div class="card">
@@ -101,7 +110,39 @@ type Tab = (typeof TABS)[number]['id'];
           }
         }
 
-        @case ('labels') {
+        @case ('photos') {
+          <app-photos-panel [owner]="owner()" [photos]="l.photos" (changed)="reload()" />
+        }
+
+        @case ('settings') {
+          <form class="card stack" (ngSubmit)="saveLayout(l)">
+            <h2>Layout</h2>
+            <p class="muted">
+              Give a drawer unit a grid to lay out what is inside by column (A, B, C… from the left) and row
+              (1, 2, 3… from the top). Leave it empty for a numbered list.
+            </p>
+            <div class="row">
+              <label class="size">Columns <input name="columns" type="number" min="1" max="26" inputmode="numeric" placeholder="–" [(ngModel)]="columns" /></label>
+              <span class="muted">×</span>
+              <label class="size">Rows <input name="rows" type="number" min="1" max="50" inputmode="numeric" placeholder="–" [(ngModel)]="rows" /></label>
+            </div>
+            @if (siblings().length) {
+              <label class="stack">
+                <span class="muted">Directly behind this, e.g. the back row of a unit two drawers deep. Front labels name what is behind them.</span>
+                <select name="behind" [(ngModel)]="behindId">
+                  <option [ngValue]="null">Nothing behind</option>
+                  @for (s of siblings(); track s.id) {
+                    <option [ngValue]="s.id">{{ s.name }}</option>
+                  }
+                </select>
+              </label>
+            }
+            @if (layoutError()) {
+              <p class="error">{{ layoutError() }}</p>
+            }
+            <div><button [disabled]="!layoutChanged(l)">Save layout</button></div>
+          </form>
+
           <div class="card stack">
             <h2>Label</h2>
             <p class="muted">Stick it on the shelf or unit; scanning it opens this page.</p>
@@ -134,38 +175,6 @@ type Tab = (typeof TABS)[number]['id'];
             <div><button [disabled]="defaultTemplate === l.default_label_template">Save default label</button></div>
           </form>
         }
-
-        @case ('settings') {
-          <form class="card stack" (ngSubmit)="saveLayout(l)">
-            <h2>Layout</h2>
-            <p class="muted">
-              Give a drawer unit a grid to lay out what is inside by column (A, B, C… from the left) and row
-              (1, 2, 3… from the top). Leave it empty for a numbered list.
-            </p>
-            <div class="row">
-              <label class="size">Columns <input name="columns" type="number" min="1" max="26" inputmode="numeric" placeholder="–" [(ngModel)]="columns" /></label>
-              <span class="muted">×</span>
-              <label class="size">Rows <input name="rows" type="number" min="1" max="50" inputmode="numeric" placeholder="–" [(ngModel)]="rows" /></label>
-            </div>
-            @if (siblings().length) {
-              <label class="stack">
-                <span class="muted">Directly behind this, e.g. the back row of a unit two drawers deep. Front labels name what is behind them.</span>
-                <select name="behind" [(ngModel)]="behindId">
-                  <option [ngValue]="null">Nothing behind</option>
-                  @for (s of siblings(); track s.id) {
-                    <option [ngValue]="s.id">{{ s.name }}</option>
-                  }
-                </select>
-              </label>
-            }
-            @if (layoutError()) {
-              <p class="error">{{ layoutError() }}</p>
-            }
-            <div><button [disabled]="!layoutChanged(l)">Save layout</button></div>
-          </form>
-
-          <app-photos-card [owner]="owner()" [photos]="l.photos" (changed)="reload()" />
-        }
       }
     }
   `,
@@ -180,6 +189,7 @@ type Tab = (typeof TABS)[number]['id'];
     }
     .tabs a:hover { background: var(--bg); }
     .tabs a[aria-current='page'] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+    .first { margin: 12px 0; }
     .pos { width: 4.2em; flex: none; padding: 8px 6px; text-align: center; }
     .slot { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: center; text-decoration: none; color: inherit; }
     .slot img, .nophoto { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; flex: none; }
@@ -193,10 +203,12 @@ type Tab = (typeof TABS)[number]['id'];
 export class LocationPage {
   private api = inject(Api);
   readonly code = input.required<string>();
-  /** The `tab` query parameter; anything unknown shows Overview. */
+  /** The `tab` query parameter; anything unknown shows Overview, the old `labels` Settings. */
   readonly tab = input<string>();
   protected tabs = TABS;
-  protected current = computed<Tab>(() => TABS.find((t) => t.param === this.tab())?.id ?? 'overview');
+  protected current = computed<Tab>(
+    () => TABS.find((t) => t.param === this.tab())?.id ?? RENAMED.get(this.tab()) ?? 'overview',
+  );
   protected location = signal<LocationDetail | null>(null);
   protected boxes = signal<BoxSummary[]>([]);
   protected all = signal<LocationOut[]>([]);
@@ -208,7 +220,7 @@ export class LocationPage {
   protected siblings = computed(() =>
     this.all().filter((l) => l.parent_id === this.location()?.parent_id && l.id !== this.location()?.id),
   );
-  // The layout form (Settings) and the default label (Labels): each reset from the location when it
+  // The layout form and the default label (both in Settings): each reset from the location when it
   // loads and after its own save, so an edit left unsaved in one survives saving the other.
   protected columns: number | null = null;
   protected rows: number | null = null;
