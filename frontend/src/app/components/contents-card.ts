@@ -11,7 +11,10 @@ export interface Owner {
   code: string;
 }
 
-/** The contents list of a box or location, with adding and removing. Emits `changed` after each edit. */
+/**
+ * The contents list of a box or location, with adding and removing. Emits `changed` after each edit.
+ * Anything placed inside the element goes at the foot of the card.
+ */
 @Component({
   selector: 'app-contents-card',
   imports: [FormsModule],
@@ -33,6 +36,7 @@ export interface Owner {
         <input class="grow" name="item" [(ngModel)]="itemName" placeholder="Add an item, e.g. scissors" />
         <button [disabled]="!itemName.trim()">Add</button>
       </form>
+      <ng-content />
     </div>
   `,
   styles: `form.row { margin-top: 8px; }`,

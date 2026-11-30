@@ -11,6 +11,7 @@ import { ContentsCard } from '../components/contents-card';
 import { LabelPrint } from '../components/label-print';
 import { PhotoGallery } from '../components/photo-gallery';
 import { PhotoUpload } from '../components/photo-upload';
+import { PageTabs, PageTab, tabFor } from '../components/page-tabs';
 import { PhotosPanel } from '../components/photos-panel';
 import { Placement, SlotGrid, savePlacements } from '../components/slot-grid';
 import { errorText } from '../session';
@@ -20,14 +21,14 @@ const TABS = [
   { id: 'overview', name: 'Overview', param: null },
   { id: 'photos', name: 'Photos', param: 'photos' },
   { id: 'settings', name: 'Settings', param: 'settings' },
-] as const;
+] as const satisfies readonly PageTab[];
 type Tab = (typeof TABS)[number]['id'];
 /** Old addresses still in use, e.g. bookmarks: the labels now live in Settings. */
-const RENAMED = new Map<string | undefined, Tab>([['labels', 'settings']]);
+const RENAMED = new Map<string, Tab>([['labels', 'settings']]);
 
 /** Everything in one location, reached by its permanent link. */
 @Component({
-  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, PhotoGallery, PhotoUpload, PhotosPanel, SlotGrid],
+  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, PageTabs, PhotoGallery, PhotoUpload, PhotosPanel, SlotGrid],
   template: `
     @if (error()) {
       <p class="error">{{ error() }}</p>
@@ -42,14 +43,7 @@ const RENAMED = new Map<string | undefined, Tab>([['labels', 'settings']]);
         {{ l.kind }}
       </p>
 
-      <!-- Links, not a tablist: each section has its own address, so back, reload and sharing work. -->
-      <nav class="tabs" aria-label="Sections of this location">
-        @for (t of tabs; track t.id) {
-          <a [routerLink]="[]" [queryParams]="{ tab: t.param }" [attr.aria-current]="current() === t.id ? 'page' : null">
-            {{ t.name }}@if (t.id === 'photos' && l.photos.length) { ({{ l.photos.length }}) }
-          </a>
-        }
-      </nav>
+      <app-page-tabs label="Sections of this location" [tabs]="tabs" [current]="current()" [counts]="{ photos: l.photos.length }" />
 
       @switch (current()) {
         @case ('overview') {
@@ -179,16 +173,6 @@ const RENAMED = new Map<string | undefined, Tab>([['labels', 'settings']]);
     }
   `,
   styles: `
-    .tabs {
-      display: flex; gap: 2px; padding: 3px; margin: 0 0 12px;
-      background: var(--card); border: 1px solid var(--line); border-radius: 10px;
-    }
-    .tabs a {
-      flex: 1; min-width: 0; padding: 8px 6px; border-radius: 7px; text-align: center;
-      color: var(--text); text-decoration: none;
-    }
-    .tabs a:hover { background: var(--bg); }
-    .tabs a[aria-current='page'] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
     .first { margin: 12px 0; }
     .pos { width: 4.2em; flex: none; padding: 8px 6px; text-align: center; }
     .slot { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: center; text-decoration: none; color: inherit; }
@@ -206,9 +190,7 @@ export class LocationPage {
   /** The `tab` query parameter; anything unknown shows Overview, the old `labels` Settings. */
   readonly tab = input<string>();
   protected tabs = TABS;
-  protected current = computed<Tab>(
-    () => TABS.find((t) => t.param === this.tab())?.id ?? RENAMED.get(this.tab()) ?? 'overview',
-  );
+  protected current = computed<Tab>(() => tabFor(TABS, this.tab(), RENAMED));
   protected location = signal<LocationDetail | null>(null);
   protected boxes = signal<BoxSummary[]>([]);
   protected all = signal<LocationOut[]>([]);
