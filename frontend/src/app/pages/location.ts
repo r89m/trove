@@ -5,17 +5,26 @@ import { Api } from '../api/api';
 import {
   getLocation, listBoxes, listLabelTemplates, listLocations, setSlotPositions, updateLocation,
 } from '../api/functions';
-import { BoxSummary, LabelTemplateOut, LocationDetail, LocationOut, SlotOut } from '../api/models';
+import { BoxSummary, LabelTemplateOut, LocationDetail, LocationIn, LocationOut, SlotOut } from '../api/models';
 import { BoxCard } from '../components/box-card';
 import { ContentsCard } from '../components/contents-card';
 import { LabelPrint } from '../components/label-print';
+import { PhotoGallery } from '../components/photo-gallery';
 import { PhotosCard } from '../components/photos-card';
 import { Placement, SlotGrid, savePlacements } from '../components/slot-grid';
 import { errorText } from '../session';
 
+/** The page's tabs, by the value of the `tab` query parameter; Overview has none. */
+const TABS = [
+  { id: 'overview', name: 'Overview', param: null },
+  { id: 'labels', name: 'Labels', param: 'labels' },
+  { id: 'settings', name: 'Settings', param: 'settings' },
+] as const;
+type Tab = (typeof TABS)[number]['id'];
+
 /** Everything in one location, reached by its permanent link. */
 @Component({
-  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, PhotosCard, SlotGrid],
+  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, PhotoGallery, PhotosCard, SlotGrid],
   template: `
     @if (error()) {
       <p class="error">{{ error() }}</p>
@@ -30,115 +39,153 @@ import { errorText } from '../session';
         {{ l.kind }}
       </p>
 
-      @if (l.slots.length && l.grid_columns) {
-        <div class="card">
-          <h2>Inside here, by cell</h2>
-          <app-slot-grid [location]="l" (place)="place($event)" />
-          <h2 class="print">Print labels for everything here</h2>
-          <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" [suggested]="l.contents_label_default" />
-        </div>
-      } @else if (l.slots.length) {
-        <div class="card">
-          <h2>Inside here, in order</h2>
-          <p class="muted">Number each drawer, shelf or box by where it sits, e.g. 1 at the top. The number is printed on its label.</p>
-          <ul class="plain">
-            @for (s of l.slots; track s.type + s.code) {
-              <li>
-                <input class="pos" type="number" min="1" inputmode="numeric" placeholder="–"
-                  [attr.aria-label]="'Slot for ' + s.name" [value]="s.position ?? ''" (change)="setPosition(s, $event)" />
-                <a class="slot" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">
-                  @if (s.cover_photo_url) {
-                    <img [src]="s.cover_photo_url" alt="" loading="lazy" />
-                  } @else {
-                    <div class="nophoto">No photo</div>
-                  }
-                  <div class="info">
-                    <strong>{{ s.name }}</strong><span class="muted kind">{{ s.type === 'box' ? 'box' : s.kind }}</span>
-                    <div class="muted">
-                      @if (s.item_count) {
-                        {{ s.item_names.join(', ') }}
-                        @if (s.item_count > s.item_names.length) { +{{ s.item_count - s.item_names.length }} more }
+      <!-- Links, not a tablist: each section has its own address, so back, reload and sharing work. -->
+      <nav class="tabs" aria-label="Sections of this location">
+        @for (t of tabs; track t.id) {
+          <a [routerLink]="[]" [queryParams]="{ tab: t.param }" [attr.aria-current]="current() === t.id ? 'page' : null">{{ t.name }}</a>
+        }
+      </nav>
+
+      @switch (current()) {
+        @case ('overview') {
+          <app-photo-gallery [photos]="l.photos" />
+
+          @if (l.slots.length && l.grid_columns) {
+            <div class="card">
+              <h2>Inside here, by cell</h2>
+              <app-slot-grid [location]="l" (place)="place($event)" />
+            </div>
+          } @else if (l.slots.length) {
+            <div class="card">
+              <h2>Inside here, in order</h2>
+              <p class="muted">Number each drawer, shelf or box by where it sits, e.g. 1 at the top. The number is printed on its label.</p>
+              <ul class="plain">
+                @for (s of l.slots; track s.type + s.code) {
+                  <li>
+                    <input class="pos" type="number" min="1" inputmode="numeric" placeholder="–"
+                      [attr.aria-label]="'Slot for ' + s.name" [value]="s.position ?? ''" (change)="setPosition(s, $event)" />
+                    <a class="slot" [routerLink]="[s.type === 'box' ? '/box' : '/location', s.code]">
+                      @if (s.cover_photo_url) {
+                        <img [src]="s.cover_photo_url" alt="" loading="lazy" />
                       } @else {
-                        No contents listed
+                        <div class="nophoto">No photo</div>
                       }
-                    </div>
-                    @if (s.box_count) {
-                      <div class="muted">{{ s.box_count }} {{ s.box_count === 1 ? 'box' : 'boxes' }} inside</div>
-                    }
-                  </div>
-                </a>
-              </li>
+                      <div class="info">
+                        <strong>{{ s.name }}</strong><span class="muted kind">{{ s.type === 'box' ? 'box' : s.kind }}</span>
+                        <div class="muted">
+                          @if (s.item_count) {
+                            {{ s.item_names.join(', ') }}
+                            @if (s.item_count > s.item_names.length) { +{{ s.item_count - s.item_names.length }} more }
+                          } @else {
+                            No contents listed
+                          }
+                        </div>
+                        @if (s.box_count) {
+                          <div class="muted">{{ s.box_count }} {{ s.box_count === 1 ? 'box' : 'boxes' }} inside</div>
+                        }
+                      </div>
+                    </a>
+                  </li>
+                }
+              </ul>
+            </div>
+          }
+
+          <app-contents-card [owner]="owner()" [items]="l.items" (changed)="reload()" />
+
+          @if (deeperBoxes().length) {
+            <h2>Boxes further in</h2>
+            @for (box of deeperBoxes(); track box.code) {
+              <app-box-card [box]="box" />
             }
-          </ul>
-          <h2 class="print">Print labels for everything here</h2>
-          <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" [suggested]="l.contents_label_default" />
-        </div>
-      }
-
-      <form class="card stack" (ngSubmit)="saveLayout(l)">
-        <h2>Layout</h2>
-        <p class="muted">
-          Give a drawer unit a grid to lay out what is inside by column (A, B, C… from the left) and row
-          (1, 2, 3… from the top). Leave it empty for a numbered list.
-        </p>
-        <div class="row">
-          <label class="size">Columns <input name="columns" type="number" min="1" max="26" inputmode="numeric" placeholder="–" [(ngModel)]="columns" /></label>
-          <span class="muted">×</span>
-          <label class="size">Rows <input name="rows" type="number" min="1" max="50" inputmode="numeric" placeholder="–" [(ngModel)]="rows" /></label>
-        </div>
-        @if (siblings().length) {
-          <label class="stack">
-            <span class="muted">Directly behind this, e.g. the back row of a unit two drawers deep. Front labels name what is behind them.</span>
-            <select name="behind" [(ngModel)]="behindId">
-              <option [ngValue]="null">Nothing behind</option>
-              @for (s of siblings(); track s.id) {
-                <option [ngValue]="s.id">{{ s.name }}</option>
-              }
-            </select>
-          </label>
+          }
         }
-        <label class="stack">
-          <span class="muted">Default label for boxes in here, and in the drawers or shelves inside it. Each can still pick another when printing.</span>
-          <select name="defaultTemplate" [(ngModel)]="defaultTemplate">
-            <option [ngValue]="null">
-              @if (l.label_default; as d) { None (inherit: {{ d.template_name }} from {{ d.location_name }}) } @else { None }
-            </option>
-            @for (t of templates(); track t.slug) {
-              <option [ngValue]="t.slug">{{ t.name }}</option>
+
+        @case ('labels') {
+          <div class="card stack">
+            <h2>Label</h2>
+            <p class="muted">Stick it on the shelf or unit; scanning it opens this page.</p>
+            <app-label-print [locations]="[l.code]" [suggested]="l.label_default" />
+          </div>
+
+          @if (l.slots.length) {
+            <div class="card stack">
+              <h2>Print labels for everything here</h2>
+              <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" [suggested]="l.contents_label_default" />
+            </div>
+          }
+
+          <form class="card stack" (ngSubmit)="saveTemplate(l)">
+            <h2>Default label for things inside</h2>
+            <label class="stack">
+              <span class="muted">Default label for boxes in here, and in the drawers or shelves inside it. Each can still pick another when printing.</span>
+              <select name="defaultTemplate" [(ngModel)]="defaultTemplate">
+                <option [ngValue]="null">
+                  @if (l.label_default; as d) { None (inherit: {{ d.template_name }} from {{ d.location_name }}) } @else { None }
+                </option>
+                @for (t of templates(); track t.slug) {
+                  <option [ngValue]="t.slug">{{ t.name }}</option>
+                }
+              </select>
+            </label>
+            @if (templateError()) {
+              <p class="error">{{ templateError() }}</p>
             }
-          </select>
-        </label>
-        @if (layoutError()) {
-          <p class="error">{{ layoutError() }}</p>
+            <div><button [disabled]="defaultTemplate === l.default_label_template">Save default label</button></div>
+          </form>
         }
-        <div><button [disabled]="!layoutChanged(l)">Save layout</button></div>
-      </form>
 
-      <app-photos-card [owner]="owner()" [photos]="l.photos" (changed)="reload()" />
-      <app-contents-card [owner]="owner()" [items]="l.items" (changed)="reload()" />
+        @case ('settings') {
+          <form class="card stack" (ngSubmit)="saveLayout(l)">
+            <h2>Layout</h2>
+            <p class="muted">
+              Give a drawer unit a grid to lay out what is inside by column (A, B, C… from the left) and row
+              (1, 2, 3… from the top). Leave it empty for a numbered list.
+            </p>
+            <div class="row">
+              <label class="size">Columns <input name="columns" type="number" min="1" max="26" inputmode="numeric" placeholder="–" [(ngModel)]="columns" /></label>
+              <span class="muted">×</span>
+              <label class="size">Rows <input name="rows" type="number" min="1" max="50" inputmode="numeric" placeholder="–" [(ngModel)]="rows" /></label>
+            </div>
+            @if (siblings().length) {
+              <label class="stack">
+                <span class="muted">Directly behind this, e.g. the back row of a unit two drawers deep. Front labels name what is behind them.</span>
+                <select name="behind" [(ngModel)]="behindId">
+                  <option [ngValue]="null">Nothing behind</option>
+                  @for (s of siblings(); track s.id) {
+                    <option [ngValue]="s.id">{{ s.name }}</option>
+                  }
+                </select>
+              </label>
+            }
+            @if (layoutError()) {
+              <p class="error">{{ layoutError() }}</p>
+            }
+            <div><button [disabled]="!layoutChanged(l)">Save layout</button></div>
+          </form>
 
-      <div class="card stack">
-        <h2>Label</h2>
-        <p class="muted">Stick it on the shelf or unit; scanning it opens this page.</p>
-        <app-label-print [locations]="[l.code]" [suggested]="l.label_default" />
-      </div>
-
-      @if (deeperBoxes().length) {
-        <h2>Boxes further in</h2>
-        @for (box of deeperBoxes(); track box.code) {
-          <app-box-card [box]="box" />
+          <app-photos-card [owner]="owner()" [photos]="l.photos" (changed)="reload()" />
         }
       }
     }
   `,
   styles: `
+    .tabs {
+      display: flex; gap: 2px; padding: 3px; margin: 0 0 12px;
+      background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    }
+    .tabs a {
+      flex: 1; min-width: 0; padding: 8px 6px; border-radius: 7px; text-align: center;
+      color: var(--text); text-decoration: none;
+    }
+    .tabs a:hover { background: var(--bg); }
+    .tabs a[aria-current='page'] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
     .pos { width: 4.2em; flex: none; padding: 8px 6px; text-align: center; }
     .slot { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: center; text-decoration: none; color: inherit; }
     .slot img, .nophoto { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; flex: none; }
     .nophoto { background: var(--bg); color: var(--muted); font-size: .7rem; display: grid; place-items: center; text-align: center; }
     .info { min-width: 0; overflow-wrap: anywhere; }
     .kind { margin-left: 6px; }
-    h2.print { margin-top: 14px; }
     .size { display: flex; gap: 6px; align-items: center; }
     .size input { width: 4.5em; }
   `,
@@ -146,17 +193,23 @@ import { errorText } from '../session';
 export class LocationPage {
   private api = inject(Api);
   readonly code = input.required<string>();
+  /** The `tab` query parameter; anything unknown shows Overview. */
+  readonly tab = input<string>();
+  protected tabs = TABS;
+  protected current = computed<Tab>(() => TABS.find((t) => t.param === this.tab())?.id ?? 'overview');
   protected location = signal<LocationDetail | null>(null);
   protected boxes = signal<BoxSummary[]>([]);
   protected all = signal<LocationOut[]>([]);
   protected templates = signal<LabelTemplateOut[]>([]);
   protected error = signal('');
   protected layoutError = signal('');
+  protected templateError = signal('');
   protected parent = computed(() => this.all().find((l) => l.id === this.location()?.parent_id));
   protected siblings = computed(() =>
     this.all().filter((l) => l.parent_id === this.location()?.parent_id && l.id !== this.location()?.id),
   );
-  // The layout form; reset from the location whenever it loads.
+  // The layout form (Settings) and the default label (Labels): each reset from the location when it
+  // loads and after its own save, so an edit left unsaved in one survives saving the other.
   protected columns: number | null = null;
   protected rows: number | null = null;
   protected behindId: number | null = null;
@@ -173,7 +226,11 @@ export class LocationPage {
       try {
         const location = await this.api.invoke(getLocation, { code });
         const boxes = await this.api.invoke(listBoxes, { location_id: location.id });
-        this.show(location);
+        this.location.set(location);
+        this.resetLayout(location);
+        this.defaultTemplate = location.default_label_template;
+        this.layoutError.set('');
+        this.templateError.set('');
         this.boxes.set(boxes);
         this.error.set('');
       } catch (e) {
@@ -199,31 +256,32 @@ export class LocationPage {
     return (this.location()?.slots ?? []).filter((s) => s.type === type).map((s) => s.code);
   }
 
-  private show(location: LocationDetail) {
-    this.location.set(location);
+  private resetLayout(location: LocationDetail) {
     this.columns = location.grid_columns;
     this.rows = location.grid_rows;
     this.behindId = location.behind_id;
-    this.defaultTemplate = location.default_label_template;
   }
 
+  /** Fetches the location again; the forms keep what is typed in them. */
   reload() {
-    return this.run(async () => this.show(await this.api.invoke(getLocation, { code: this.code() })));
+    return this.run(async () => this.location.set(await this.api.invoke(getLocation, { code: this.code() })));
   }
 
   protected layoutChanged(l: LocationDetail) {
-    return (
-      this.columns !== l.grid_columns || this.rows !== l.grid_rows || this.behindId !== l.behind_id ||
-      this.defaultTemplate !== l.default_label_template
-    );
+    return this.columns !== l.grid_columns || this.rows !== l.grid_rows || this.behindId !== l.behind_id;
+  }
+
+  /** Every setting as stored: the update replaces them all, so each form sends the others unchanged. */
+  private stored(l: LocationDetail): LocationIn {
+    return {
+      name: l.name, kind: l.kind, parent_id: l.parent_id, position: l.position,
+      grid_columns: l.grid_columns, grid_rows: l.grid_rows, behind_id: l.behind_id,
+      default_label_template: l.default_label_template,
+    };
   }
 
   async saveLayout(l: LocationDetail) {
-    const body = {
-      name: l.name, kind: l.kind, parent_id: l.parent_id, position: l.position,
-      grid_columns: this.columns, grid_rows: this.rows, behind_id: this.behindId,
-      default_label_template: this.defaultTemplate,
-    };
+    const body = { ...this.stored(l), grid_columns: this.columns, grid_rows: this.rows, behind_id: this.behindId };
     try {
       await this.api.invoke(updateLocation, { location_id: l.id, body });
       this.layoutError.set('');
@@ -232,6 +290,20 @@ export class LocationPage {
       this.layoutError.set(errorText(e));
     }
     await this.reload();
+    const saved = this.location();
+    if (saved) this.resetLayout(saved);
+  }
+
+  async saveTemplate(l: LocationDetail) {
+    const body = { ...this.stored(l), default_label_template: this.defaultTemplate };
+    try {
+      await this.api.invoke(updateLocation, { location_id: l.id, body });
+      this.templateError.set('');
+    } catch (e) {
+      this.templateError.set(errorText(e));
+    }
+    await this.reload();
+    this.defaultTemplate = this.location()?.default_label_template ?? null;
   }
 
   place(placements: Placement[]) {
