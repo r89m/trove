@@ -50,10 +50,10 @@ type Tab = (typeof TABS)[number]['id'];
         @case ('overview') {
           <app-photo-gallery [photos]="l.photos" />
 
-          @if (l.slots.length && l.grid_columns) {
+          @if (l.grid_columns) {
             <div class="card">
               <h2>Inside here, by cell</h2>
-              <app-slot-grid [location]="l" (place)="place($event)" />
+              <app-slot-grid [location]="l" (place)="place($event)" (changed)="reload()" />
             </div>
           } @else if (l.slots.length) {
             <div class="card">

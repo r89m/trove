@@ -1,10 +1,12 @@
 import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList, CdkDropListGroup } from '@angular/cdk/drag-drop';
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, computed, input, linkedSignal, output, signal } from '@angular/core';
+import { Component, computed, inject, input, linkedSignal, output, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api } from '../api/api';
-import { setSlotPositions } from '../api/functions';
+import { createBox, setSlotPositions } from '../api/functions';
 import { CellOut, LocationDetail, SlotOut } from '../api/models';
+import { errorText } from '../session';
 
 /** A slot moved to a position, or taken out of the grid (null). */
 export interface Placement {
@@ -27,14 +29,15 @@ type DropData = number | null;
 
 /**
  * What is inside a location with a grid, laid out cell by cell. Cell references come from the API.
- * Tapping an empty cell offers the things not yet placed; in Rearrange mode things can be dragged
+ * Tapping an empty cell offers the things not yet placed, and a new box made straight in that cell
+ * (saved here, then `changed` is emitted so the page fetches the location again); in Rearrange mode things can be dragged
  * between cells and "Not placed", and any cell can be opened to move or take out what is in it
  * without dragging. Given a thing to highlight (the box page's "Choose on grid"), it stands out, comes
  * first in "Not placed", and tapping an empty cell while rearranging puts it straight there.
  */
 @Component({
   selector: 'app-slot-grid',
-  imports: [RouterLink, NgTemplateOutlet, CdkDrag, CdkDragHandle, CdkDropList, CdkDropListGroup],
+  imports: [FormsModule, RouterLink, NgTemplateOutlet, CdkDrag, CdkDragHandle, CdkDropList, CdkDropListGroup],
   template: `
     <div class="row head">
       <p class="muted grow">
@@ -124,8 +127,21 @@ type DropData = number | null;
                 <button (click)="place.emit([{ slot: s, position: cell.position }]); picked.set(null)">{{ s.name }}</button>
               }
             </div>
-          } @else if (!cell.slots.length) {
+          } @else if (!cell.slots.length && !canCreate()) {
             <div class="muted">Everything here already has a cell. Use Rearrange to move something into this one.</div>
+          }
+          @if (!cell.slots.length && canCreate()) {
+            <form class="stack" (ngSubmit)="create(cell.position)">
+              <div class="muted">{{ notPlaced().length ? 'Or add a new box here:' : 'Add a new box here:' }}</div>
+              @if (createError()) {
+                <p class="error">{{ createError() }}</p>
+              }
+              <div class="row">
+                <input class="grow" name="newBox" [ngModel]="newName()" (ngModelChange)="newName.set($event)"
+                  placeholder="Name, e.g. Spanners" [attr.aria-label]="'Name of a new box in ' + cell.grid_ref" />
+                <button class="primary" [disabled]="!newName().trim() || creating()">{{ creating() ? 'Adding…' : 'Add box' }}</button>
+              </div>
+            </form>
           }
         </div>
       }
@@ -209,6 +225,7 @@ type DropData = number | null;
     @container (min-width: 72px) { .behind { display: block; } }
     .panel { border: 1px solid var(--accent); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
     .panel .row > button { padding: 6px 10px; }
+    .panel p.error { margin: 0; }
     .move { width: auto; max-width: 9.5em; padding: 6px; }
     h2.unplaced { margin-top: 14px; }
     /* Rearranging: long-pressing a thing picks it up, so keep the phone from selecting text instead. */
@@ -239,6 +256,9 @@ export class SlotGrid {
   readonly highlight = input<Pick<SlotOut, 'type' | 'code'> | null>(null);
   /** Placements to save together, e.g. both halves of a swap. */
   readonly place = output<Placement[]>();
+  /** A box was made in a cell; the location needs fetching again. */
+  readonly changed = output();
+  private api = inject(Api);
   protected arranging = linkedSignal(() => this.arrangeOnly());
   protected picked = signal<number | null>(null);
   /** The cell (or null for "Not placed") a dragged thing would land in; undefined when not dragging. */
@@ -266,6 +286,12 @@ export class SlotGrid {
     return rows;
   });
   protected pickedCell = computed(() => this.cells().find((c) => c.position === this.picked()));
+  /** Not while placing one highlighted thing (the box page's "Choose on grid"). */
+  protected canCreate = computed(() => !(this.arrangeOnly() && this.highlight()));
+  /** The new box's name and the last error, both cleared whenever another cell (or none) is picked. */
+  protected newName = linkedSignal<number | null, string>({ source: this.picked, computation: () => '' });
+  protected createError = linkedSignal<number | null, string>({ source: this.picked, computation: () => '' });
+  protected creating = signal(false);
 
   protected isMine(slot: SlotOut) {
     const h = this.highlight();
@@ -305,6 +331,22 @@ export class SlotGrid {
       return;
     }
     this.picked.set(this.picked() === position ? null : position);
+  }
+
+  /** One request makes the box in this location and cell; the server checks the cell is in the grid. */
+  protected async create(position: number) {
+    const name = this.newName().trim();
+    if (!name || this.creating()) return;
+    this.creating.set(true);
+    try {
+      await this.api.invoke(createBox, { body: { name, location_id: this.location().id, position } });
+      this.picked.set(null);
+      this.changed.emit();
+    } catch (e) {
+      this.createError.set(errorText(e));
+    } finally {
+      this.creating.set(false);
+    }
   }
 
   protected leave(target: DropData) {
