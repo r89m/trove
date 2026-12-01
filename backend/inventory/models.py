@@ -4,6 +4,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.utils import timezone
 
 # Codes are printed on labels and sometimes typed by hand, so:
 # - no vowels (or Y), which keeps random codes from spelling words, offensive ones included;
@@ -137,6 +138,9 @@ class Location(models.Model):
 
     def slots_at(self, position: int) -> list["Box | Location"]:
         """Everything directly inside here at one position, by name."""
+        cached = getattr(self, "_slots_by_position", None)  # set when a whole list is worked out at once
+        if cached is not None:
+            return cached.get(position, [])
         found = list(self.children.filter(position=position)) + list(self.boxes.filter(position=position))
         return sorted(found, key=lambda o: o.name.lower())
 
@@ -421,6 +425,12 @@ class LabelTemplate(models.Model):
     label_height_mm = models.DecimalField(max_digits=6, decimal_places=1)
     html = models.TextField()
     css = models.TextField(blank=True)
+    # When what it prints last changed (see PRINTED_FIELDS), so labels printed before can be
+    # flagged. Set by save() only on a real change: saving it unchanged, renaming it, or seeding
+    # the built-ins again on every start leaves it alone.
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    PRINTED_FIELDS = ("page_width_mm", "page_height_mm", "label_width_mm", "label_height_mm", "html", "css")
 
     class Meta:
         ordering = ["name"]
@@ -428,8 +438,43 @@ class LabelTemplate(models.Model):
     def __str__(self) -> str:
         return self.name
 
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            old = LabelTemplate.objects.filter(pk=self.pk).values(*self.PRINTED_FIELDS).first()
+            if old is not None and any(old[f] != getattr(self, f) for f in self.PRINTED_FIELDS):
+                self.updated_at = timezone.now()
+                if kwargs.get("update_fields") is not None:
+                    kwargs["update_fields"] = {*kwargs["update_fields"], "updated_at"}
+        super().save(*args, **kwargs)
+
     @property
     def per_page(self) -> int:
         cols = int(self.page_width_mm // self.label_width_mm)
         rows = int(self.page_height_mm // self.label_height_mm)
         return max(1, cols * rows)
+
+
+class LabelPrint(models.Model):
+    """The latest printing of one box's or location's label: what the template read, and its values.
+
+    Comparing those with the label as it would print now says whether the printed one is out of
+    date (see inventory.labels.label_status). Only the latest print is kept.
+    """
+
+    box = models.OneToOneField(Box, null=True, blank=True, on_delete=models.CASCADE, related_name="label_print")
+    location = models.OneToOneField(
+        Location, null=True, blank=True, on_delete=models.CASCADE, related_name="label_print"
+    )
+    template = models.ForeignKey(LabelTemplate, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    # As printed, so the record still reads sensibly once the template is deleted.
+    template_slug = models.CharField(max_length=50)
+    template_name = models.CharField(max_length=100)
+    # {field: value} for the label fields the template read, e.g. {"name": "Fuses", "position": "B2"}.
+    fields = models.JSONField(default=dict)
+    printed_at = models.DateTimeField(default=timezone.now)
+    printed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+
+    class Meta:
+        constraints = [_in_box_or_location("label_print_for_box_or_location")]

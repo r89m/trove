@@ -3,6 +3,7 @@
 
 import { ItemOut } from '../models/item-out';
 import { LabelDefaultOut } from '../models/label-default-out';
+import { LabelStatusOut } from '../models/label-status-out';
 import { MoveOut } from '../models/move-out';
 import { PhotoOut } from '../models/photo-out';
 import { SlotRef } from '../models/slot-ref';
@@ -31,6 +32,7 @@ export interface BoxDetail {
    * The template its location, or the nearest above, sets for its label
    */
   label_default: (LabelDefaultOut | null);
+  label_status: LabelStatusOut;
   last_verified_at: (string | null);
   location_id: (number | null);
   location_path: string;

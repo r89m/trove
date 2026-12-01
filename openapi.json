@@ -1100,6 +1100,38 @@
           }
         ]
       }
+    },
+    "/api/label-status": {
+      "get": {
+        "operationId": "labels_to_print",
+        "summary": "Labels To Print",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LabelToPrintOut"
+                  },
+                  "title": "Response",
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "description": "Every box and location whose label is out of date, then those never printed.\n\nWorked out from a handful of queries: the whole location tree is loaded once and linked up in\nmemory, so paths, slots, what is behind and default templates need no further queries.",
+        "tags": [
+          "labels"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -1440,6 +1472,52 @@
         "title": "ItemOut",
         "type": "object"
       },
+      "LabelChangeOut": {
+        "properties": {
+          "field": {
+            "description": "The label field, e.g. \"position\"",
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "description": "What to call it, e.g. \"Position\"",
+            "title": "Label",
+            "type": "string"
+          },
+          "was": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "As printed",
+            "title": "Was"
+          },
+          "now": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "As it would print now",
+            "title": "Now"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "was",
+          "now"
+        ],
+        "title": "LabelChangeOut",
+        "type": "object"
+      },
       "LabelDefaultOut": {
         "description": "The label template a location sets for what is inside it, and which location sets it.",
         "properties": {
@@ -1468,6 +1546,84 @@
           "location_name"
         ],
         "title": "LabelDefaultOut",
+        "type": "object"
+      },
+      "LabelStatusOut": {
+        "description": "Whether the printed label still says what it would print now.",
+        "properties": {
+          "state": {
+            "enum": [
+              "never",
+              "current",
+              "outdated"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "printed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Printed At"
+          },
+          "template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slug of the template it was last printed with",
+            "title": "Template"
+          },
+          "template_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Name"
+          },
+          "template_exists": {
+            "description": "False once that template has been deleted",
+            "title": "Template Exists",
+            "type": "boolean"
+          },
+          "changes": {
+            "description": "Fields the printed label shows that have changed since",
+            "items": {
+              "$ref": "#/components/schemas/LabelChangeOut"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "template_changed": {
+            "description": "The template was edited, or deleted, after printing",
+            "title": "Template Changed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "printed_at",
+          "template",
+          "template_name",
+          "template_exists",
+          "changes",
+          "template_changed"
+        ],
+        "title": "LabelStatusOut",
         "type": "object"
       },
       "LocationDetail": {
@@ -1642,6 +1798,9 @@
               }
             ],
             "description": "The template for labels of what is inside: this location's default, else the nearest above"
+          },
+          "label_status": {
+            "$ref": "#/components/schemas/LabelStatusOut"
           }
         },
         "required": [
@@ -1665,7 +1824,8 @@
           "cells",
           "behind_name",
           "label_default",
-          "contents_label_default"
+          "contents_label_default",
+          "label_status"
         ],
         "title": "LocationDetail",
         "type": "object"
@@ -2054,6 +2214,9 @@
             },
             "title": "Moves",
             "type": "array"
+          },
+          "label_status": {
+            "$ref": "#/components/schemas/LabelStatusOut"
           }
         },
         "required": [
@@ -2073,7 +2236,8 @@
           "last_verified_at",
           "items",
           "photos",
-          "moves"
+          "moves",
+          "label_status"
         ],
         "title": "BoxDetail",
         "type": "object"
@@ -2502,6 +2666,101 @@
           "per_page"
         ],
         "title": "LabelTemplateOut",
+        "type": "object"
+      },
+      "LabelToPrintOut": {
+        "description": "A box or location whose label is out of date or has never been printed.",
+        "properties": {
+          "type": {
+            "enum": [
+              "location",
+              "box"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "location_path": {
+            "description": "Where it is: the path of the location it is in, or empty",
+            "title": "Location Path",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "never",
+              "outdated"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "printed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Printed At"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/LabelChangeOut"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "template_changed": {
+            "title": "Template Changed",
+            "type": "boolean"
+          },
+          "template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slug of the template it was last printed with, if that still exists",
+            "title": "Template"
+          },
+          "default_template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slug of the default template for its label (its location's, or the nearest above)",
+            "title": "Default Template"
+          }
+        },
+        "required": [
+          "type",
+          "code",
+          "name",
+          "location_path",
+          "state",
+          "printed_at",
+          "changes",
+          "template_changed",
+          "template",
+          "default_template"
+        ],
+        "title": "LabelToPrintOut",
         "type": "object"
       }
     },

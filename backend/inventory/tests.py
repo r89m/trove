@@ -15,7 +15,7 @@ from . import search
 from .labels import box_label, location_label, render_label_html
 from .management.commands.seed_label_templates import TEMPLATES
 from .models import (
-    Box, Embedding, Item, LabelTemplate, Location, MoveEvent, Photo, ShareLink, grid_cell, grid_ref, things_behind,
+    Box, Embedding, Item, LabelPrint, LabelTemplate, Location, MoveEvent, Photo, ShareLink, grid_cell, grid_ref, things_behind,
 )
 
 
@@ -1216,3 +1216,204 @@ class McpTests(TestCase):
             self.tool(name, **args)
         self.assertEqual(counts, (Location.objects.count(), Box.objects.count(), Item.objects.count(),
                                   MoveEvent.objects.count()))
+
+
+# ---------------------------------------------------------------- printed labels going out of date
+
+
+class LabelStatusTests(TestCase):
+    """Labels remember what they said when printed, and say when they would print differently now."""
+
+    def setUp(self):
+        self.client = Client()
+        self.user = get_user_model().objects.create_user("sam", password="correct horse battery")
+        self.client.login(username="sam", password="correct horse battery")
+        call_command("seed_label_templates", stdout=StringIO())
+        self.full = LabelTemplate.objects.get(slug="100x150-full")
+        self.squares = LabelTemplate.objects.get(slug="100x150-6up")  # no description on it
+        self.garage = Location.objects.create(name="Garage")
+        self.unit = Location.objects.create(name="Tool unit", kind="unit", parent=self.garage, grid_columns=3, grid_rows=3)
+        self.box = Box.objects.create(name="Fuses", description="Glass, 5x20", location=self.unit, position=4)
+        self.render = mock.patch("inventory.api.render_label_pdf", side_effect=self.fake_pdf)
+        self.render.start()
+        self.addCleanup(self.render.stop)
+
+    @staticmethod
+    def fake_pdf(template, labels, used=None):
+        render_label_html(template, labels, used)  # WeasyPrint needs Pango; the HTML is what matters here
+        return b"%PDF"
+
+    def print_labels(self, template="100x150-full", boxes=(), locations=()):
+        query = "&".join([f"template={template}", *(f"codes={c}" for c in boxes), *(f"locations={c}" for c in locations)])
+        r = self.client.get(f"/api/labels.pdf?{query}")
+        self.assertEqual(r.status_code, 200, r.content)
+
+    def box_status(self, box=None):
+        return self.client.get(f"/api/boxes/{(box or self.box).code}").json()["label_status"]
+
+    def location_status(self, location):
+        return self.client.get(f"/api/locations/code/{location.code}").json()["label_status"]
+
+    def changes(self, status):
+        return [(c["label"], c["was"], c["now"]) for c in status["changes"]]
+
+    def test_used_fields_are_those_the_template_reads(self):
+        template = LabelTemplate(
+            slug="t", name="t", page_width_mm=100, page_height_mm=150, label_width_mm=100, label_height_mm=150,
+            html="{% if position %}<b>{{ position_text }}</b>{% endif %}{% if behind and True %}x{% endif %}"
+                 "{% for c in name %}{{ forloop.counter }}{% endfor %}<img src='{{ qr }}'>",
+        )
+        used = []
+        render_label_html(template, [box_label(self.box), box_label(Box.objects.create(name="Loose"))], used)
+        # Inside {% if %} counts; Django's own names and the QR image do not (the QR stands for the url).
+        self.assertEqual(used[0], {
+            "name": "Fuses", "url": self.box.url, "position": "A2", "position_text": "Slot A2 in Tool unit", "behind": "",
+        })
+        # A branch not taken reads nothing.
+        self.assertEqual(set(used[1]), {"name", "url", "position", "behind"})
+        self.assertIsNone(used[1]["position"])
+
+    def test_printing_records_and_the_states_follow(self):
+        self.assertEqual(self.box_status()["state"], "never")
+        self.print_labels(boxes=[self.box.code])
+        printed = self.box.label_print
+        self.assertEqual((printed.template, printed.printed_by, printed.template_slug), (self.full, self.user, "100x150-full"))
+        self.assertEqual(printed.fields["name"], "Fuses")
+        self.assertNotIn("qr", printed.fields)
+        self.assertNotIn("location", printed.fields)  # the full label does not print it
+        status = self.box_status()
+        self.assertEqual((status["state"], status["template"], status["changes"]), ("current", "100x150-full", []))
+
+        patch(self.client, f"/api/boxes/{self.box.code}", {"name": "Spare fuses"})
+        status = self.box_status()
+        self.assertEqual(status["state"], "outdated")
+        self.assertEqual(self.changes(status), [("Name", "Fuses", "Spare fuses")])
+        self.assertFalse(status["template_changed"])
+
+        # Reprinting clears it, and only the latest print is kept.
+        self.print_labels(boxes=[self.box.code])
+        self.assertEqual(self.box_status()["state"], "current")
+        self.assertEqual(LabelPrint.objects.count(), 1)
+
+    def test_a_field_the_template_does_not_show_does_not_flag(self):
+        self.print_labels("100x150-6up", boxes=[self.box.code])
+        patch(self.client, f"/api/boxes/{self.box.code}", {"description": "Ceramic"})
+        self.assertEqual(self.box_status()["state"], "current")
+        # With a template that shows it, it does.
+        self.print_labels("100x150-full", boxes=[self.box.code])
+        patch(self.client, f"/api/boxes/{self.box.code}", {"description": "Glass"})
+        self.assertEqual(self.changes(self.box_status()), [("Description", "Ceramic", "Glass")])
+
+    def test_moving_and_changing_cell(self):
+        self.print_labels("100x150-6up", boxes=[self.box.code])
+        patch(self.client, f"/api/boxes/{self.box.code}", {"position": 9})
+        self.assertEqual(self.changes(self.box_status()), [("Position", "A2", "C3")])  # "Slot" is not repeated
+
+        self.print_labels("100x150-6up", boxes=[self.box.code])
+        shelf = Location.objects.create(name="Shelf", kind="shelf", parent=self.garage)
+        post(self.client, f"/api/boxes/{self.box.code}/move", {"location_id": shelf.id})
+        self.assertEqual(self.changes(self.box_status()), [("Position", "C3", None), ("Position in", "Tool unit", "")])
+        # A template that prints where it is says so.
+        LabelTemplate.objects.create(
+            slug="where", name="Where", page_width_mm=100, page_height_mm=150, label_width_mm=100, label_height_mm=150,
+            html="{{ name }} {{ location }}",
+        )
+        self.print_labels("where", boxes=[self.box.code])
+        post(self.client, f"/api/boxes/{self.box.code}/move", {"location_id": self.unit.id})
+        self.assertEqual(self.changes(self.box_status()), [("Location", "Garage › Shelf", "Garage › Tool unit")])
+
+    def test_renaming_an_ancestor_flags_what_prints_its_name(self):
+        drawer = Location.objects.create(name="Drawer", kind="drawer", parent=self.unit, position=1)
+        inner = Box.objects.create(name="Screws", location=drawer, position=1)
+        template = LabelTemplate.objects.create(
+            slug="where", name="Where", page_width_mm=100, page_height_mm=150, label_width_mm=100, label_height_mm=150,
+            html="{{ name }} {{ location }} {{ position_in }}",
+        )
+        self.print_labels("where", boxes=[inner.code], locations=[drawer.code])
+        self.assertEqual(self.box_status(inner)["state"], "current")
+        self.assertEqual(self.location_status(drawer)["state"], "current")
+        put(self.client, f"/api/locations/{self.garage.id}", {"name": "Shed"})
+        self.assertEqual(
+            self.changes(self.box_status(inner)),
+            [("Location", "Garage › Tool unit › Drawer", "Shed › Tool unit › Drawer")],
+        )
+        self.assertEqual(self.changes(self.location_status(drawer)), [("Location", "Garage › Tool unit", "Shed › Tool unit")])
+        put(self.client, f"/api/locations/{self.unit.id}", {
+            "name": "Cabinet", "kind": "unit", "parent_id": self.garage.id, "grid_columns": 3, "grid_rows": 3,
+        })
+        self.assertIn(("Position in", "Tool unit", "Cabinet"), self.changes(self.location_status(drawer)))
+
+    def test_what_is_behind_changing(self):
+        back = Location.objects.create(name="Back", kind="other", parent=self.garage, grid_columns=3, grid_rows=3)
+        self.unit.behind = back
+        self.unit.save()
+        self.print_labels(boxes=[self.box.code])
+        Box.objects.create(name="Washers", location=back, position=4)
+        self.assertEqual(self.changes(self.box_status()), [("Behind", "", "Washers")])
+
+    def test_editing_or_deleting_the_template(self):
+        self.print_labels(boxes=[self.box.code])
+        self.full.name = "Renamed"  # does not change what it prints
+        self.full.save()
+        self.assertEqual(self.box_status()["state"], "current")
+        self.full.css += "\n.full .name { font-size: 28pt; }"
+        self.full.save()
+        status = self.box_status()
+        self.assertEqual((status["state"], status["template_changed"], status["changes"]), ("outdated", True, []))
+        self.print_labels(boxes=[self.box.code])
+        self.assertEqual(self.box_status()["state"], "current")
+
+        self.full.delete()
+        status = self.box_status()
+        self.assertEqual((status["state"], status["template_changed"]), ("outdated", True))
+        self.assertEqual((status["template"], status["template_name"], status["template_exists"]), ("100x150-full", "Renamed", False))
+
+    def test_a_field_gone_from_labels_is_ignored(self):
+        self.print_labels(boxes=[self.box.code])
+        LabelPrint.objects.filter(box=self.box).update(fields={**self.box.label_print.fields, "colour": "red"})
+        self.assertEqual(self.box_status()["state"], "current")
+
+    def test_deleting_the_box_deletes_its_print(self):
+        self.print_labels(boxes=[self.box.code])
+        self.client.delete(f"/api/boxes/{self.box.code}")
+        self.assertFalse(LabelPrint.objects.exists())
+
+    def test_seeding_again_flags_nothing(self):
+        self.print_labels(boxes=[self.box.code])
+        call_command("seed_label_templates", stdout=StringIO())
+        call_command("seed_label_templates", "--reset", stdout=StringIO())
+        self.assertEqual(self.box_status()["state"], "current")
+        LabelTemplate.objects.filter(slug="100x150-full").update(css="edited")
+        call_command("seed_label_templates", "--reset", stdout=StringIO())
+        self.assertEqual(self.box_status()["state"], "outdated")
+
+    def test_only_the_print_endpoint_records(self):
+        render_label_html(self.full, [box_label(self.box)], [])
+        self.client.get(f"/api/boxes/{self.box.code}")
+        self.client.get("/api/label-status")
+        self.assertFalse(LabelPrint.objects.exists())
+
+    def test_list_of_labels_to_print(self):
+        self.unit.default_label_template = self.squares
+        self.unit.save()
+        drawer = Location.objects.create(name="Drawer", kind="drawer", parent=self.unit, position=1)
+        printed = Box.objects.create(name="Printed", location=self.unit, position=5)
+        self.print_labels(boxes=[self.box.code, printed.code], locations=[drawer.code])
+        patch(self.client, f"/api/boxes/{self.box.code}", {"position": 9})
+        with self.assertNumQueries(6):  # session and user, then templates, locations, boxes, prints
+            listed = self.client.get("/api/label-status").json()
+        self.assertEqual(
+            [(l["type"], l["name"], l["state"]) for l in listed],
+            [("box", "Fuses", "outdated"), ("location", "Garage", "never"), ("location", "Tool unit", "never")],
+        )
+        fuses = listed[0]
+        self.assertEqual(
+            (fuses["code"], fuses["location_path"], fuses["template"], fuses["default_template"]),
+            (self.box.code, "Garage › Tool unit", "100x150-full", "100x150-6up"),
+        )
+        self.assertEqual([(c["label"], c["was"], c["now"]) for c in fuses["changes"]], [("Position", "A2", "C3")])
+        self.assertIsNone(listed[1]["default_template"])
+
+        self.print_labels(boxes=[self.box.code], locations=[self.garage.code, self.unit.code])
+        self.assertEqual(self.client.get("/api/label-status").json(), [])
+        self.assertEqual(Client().get("/api/label-status").status_code, 401)

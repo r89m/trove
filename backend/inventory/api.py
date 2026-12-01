@@ -20,12 +20,13 @@ from ninja.errors import HttpError
 from ninja.security import django_auth
 from PIL import Image, ImageOps
 
-from .labels import box_label, location_label, render_label_pdf
+from .labels import box_label, label_status, location_label, record_prints, render_label_pdf
 from .models import (
     MAX_GRID_COLUMNS,
     MAX_GRID_ROWS,
     Box,
     Item,
+    LabelPrint,
     LabelTemplate,
     Location,
     MoveEvent,
@@ -89,6 +90,25 @@ def _label_default(found: "tuple[LabelTemplate, Location] | None") -> dict | Non
         "location_code": location.code,
         "location_name": location.name,
     }
+
+
+class LabelChangeOut(Schema):
+    field: str = Field(description='The label field, e.g. "position"')
+    label: str = Field(description='What to call it, e.g. "Position"')
+    was: str | None = Field(description="As printed")
+    now: str | None = Field(description="As it would print now")
+
+
+class LabelStatusOut(Schema):
+    """Whether the printed label still says what it would print now."""
+
+    state: Literal["never", "current", "outdated"]
+    printed_at: datetime | None
+    template: str | None = Field(description="Slug of the template it was last printed with")
+    template_name: str | None
+    template_exists: bool = Field(description="False once that template has been deleted")
+    changes: list[LabelChangeOut] = Field(description="Fields the printed label shows that have changed since")
+    template_changed: bool = Field(description="The template was edited, or deleted, after printing")
 
 
 class LocationOut(Schema):
@@ -196,6 +216,11 @@ class LocationDetail(LocationOut):
     contents_label_default: LabelDefaultOut | None = Field(
         description="The template for labels of what is inside: this location's default, else the nearest above"
     )
+    label_status: LabelStatusOut
+
+    @staticmethod
+    def resolve_label_status(obj) -> dict:
+        return label_status(obj)
 
     @staticmethod
     def resolve_label_default(obj) -> dict | None:
@@ -301,6 +326,11 @@ class BoxDetail(Schema):
     items: list[ItemOut]
     photos: list[PhotoOut]
     moves: list[MoveOut]
+    label_status: LabelStatusOut
+
+    @staticmethod
+    def resolve_label_status(obj) -> dict:
+        return label_status(obj)
 
     @staticmethod
     def resolve_location_path(obj) -> str:
@@ -364,6 +394,23 @@ class ShareIn(Schema):
     box_code: str | None = None
     note: str = ""
     expires_at: datetime | None = None
+
+
+class LabelToPrintOut(Schema):
+    """A box or location whose label is out of date or has never been printed."""
+
+    type: Literal["location", "box"]
+    code: str
+    name: str
+    location_path: str = Field(description="Where it is: the path of the location it is in, or empty")
+    state: Literal["never", "outdated"]
+    printed_at: datetime | None
+    changes: list[LabelChangeOut]
+    template_changed: bool
+    template: str | None = Field(description="Slug of the template it was last printed with, if that still exists")
+    default_template: str | None = Field(
+        description="Slug of the default template for its label (its location's, or the nearest above)"
+    )
 
 
 class LabelTemplateOut(Schema):
@@ -517,7 +564,9 @@ def _location_detail(location: Location) -> Location:
 
 def _location(code: str) -> Location:
     return get_object_or_404(
-        Location.objects.select_related("parent__parent__parent", "behind", "default_label_template").prefetch_related(
+        Location.objects.select_related(
+            "parent__parent__parent", "behind", "default_label_template", "label_print__template"
+        ).prefetch_related(
             "items", "photos"
         ),
         code=code.upper(),
@@ -633,9 +682,9 @@ def delete_location(request, location_id: int):
 
 
 def _boxes():
-    return Box.objects.select_related("location__parent__parent__parent", "location__behind").prefetch_related(
-        "photos"
-    )
+    return Box.objects.select_related(
+        "location__parent__parent__parent", "location__behind", "label_print__template"
+    ).prefetch_related("photos")
 
 
 def _box(code: str) -> Box:
@@ -889,10 +938,69 @@ def labels_pdf(
         l.code: l
         for l in Location.objects.select_related("parent__parent__parent").filter(code__in=locations)
     }
-    labels = [box_label(boxes[c]) for c in codes if c in boxes]
-    labels += [location_label(places[c]) for c in locations if c in places]
+    things = [boxes[c] for c in codes if c in boxes] + [places[c] for c in locations if c in places]
+    labels = [box_label(t) if isinstance(t, Box) else location_label(t) for t in things]
     if not labels:
         raise HttpError(400, "Nothing to print")
-    response = HttpResponse(render_label_pdf(label_template, labels), content_type="application/pdf")
+    # Opening the PDF counts as printing: note what each label says, read while rendering it.
+    used: list[dict] = []
+    pdf = render_label_pdf(label_template, labels, used=used)
+    if len(used) == len(things):  # always, unless rendering is replaced (in tests)
+        record_prints(label_template, things, used, request.user)
+    response = HttpResponse(pdf, content_type="application/pdf")
     response["Content-Disposition"] = 'inline; filename="labels.pdf"'
     return response
+
+
+@api.get("/label-status", response=list[LabelToPrintOut], tags=["labels"])
+def labels_to_print(request):
+    """Every box and location whose label is out of date, then those never printed.
+
+    Worked out from a handful of queries: the whole location tree is loaded once and linked up in
+    memory, so paths, slots, what is behind and default templates need no further queries.
+    """
+    templates = LabelTemplate.objects.in_bulk()
+    locations = list(Location.objects.all())
+    by_id = {l.pk: l for l in locations}
+    boxes = list(Box.objects.all())
+    for l in locations:
+        l.parent = by_id.get(l.parent_id)
+        l.behind = by_id.get(l.behind_id)
+        l.default_label_template = templates.get(l.default_label_template_id)
+        l._slots_by_position = {}
+    for b in boxes:
+        b.location = by_id.get(b.location_id)
+    for thing, parent_id in [*((l, l.parent_id) for l in locations), *((b, b.location_id) for b in boxes)]:
+        if parent_id in by_id and thing.position is not None:
+            by_id[parent_id]._slots_by_position.setdefault(thing.position, []).append(thing)
+    for l in locations:
+        for slot in l._slots_by_position.values():
+            slot.sort(key=lambda t: t.name.lower())
+    prints = {}
+    for p in LabelPrint.objects.all():
+        p.template = templates.get(p.template_id)
+        prints[("box", p.box_id) if p.box_id else ("location", p.location_id)] = p
+
+    found = []
+    for kind, thing in [*(("box", b) for b in boxes), *(("location", l) for l in locations)]:
+        status = label_status(thing, prints.get((kind, thing.pk)))
+        if status["state"] == "current":
+            continue
+        place = thing.location if kind == "box" else thing.parent
+        default = thing.label_default() if kind == "box" else thing.own_label_default()
+        found.append(
+            {
+                "type": kind,
+                "code": thing.code,
+                "name": thing.name,
+                "location_path": place.path if place else "",
+                "state": status["state"],
+                "printed_at": status["printed_at"],
+                "changes": status["changes"],
+                "template_changed": status["template_changed"],
+                "template": status["template"] if status["template_exists"] else None,
+                "default_template": default[0].slug if default else None,
+            }
+        )
+    found.sort(key=lambda f: (f["state"] != "outdated", f["location_path"].lower(), f["name"].lower()))
+    return found

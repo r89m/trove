@@ -212,3 +212,16 @@ the default (it can still be changed); the PDF always uses the template chosen, 
 `manage.py seed_label_templates --reset` restores the built-in templates,
 discarding any edits made to them. Without `--reset`, existing templates are never
 changed, so an upgrade that improves the built-ins does not reach a database that already has them.
+
+### Out-of-date labels
+
+Opening a label PDF counts as printing it: for each box or location the app keeps its latest print,
+with the template used and the value of every label field that template actually read (a field read
+only inside `{% if %}` counts; one the template never mentions does not). When the label would now
+print differently (renamed, moved, a new cell, an ancestor renamed, something new behind it) or the
+template has been edited or deleted since, the box or location page says "Label out of date" with
+what changed, and the **Print labels** page lists everything to reprint, and everything never printed.
+Reading `qr` counts as reading `url`, so changing `PUBLIC_URL` flags every label too. Only edits to a
+template's sizes, HTML or CSS count as changing it; renaming it, or seeding the built-ins again on
+start, does not. Since one PDF has one page size, that list prints one PDF per template: each label
+with the template it was last printed with, else its default.

@@ -5,6 +5,7 @@ import { CellOut } from '../models/cell-out';
 import { ItemOut } from '../models/item-out';
 import { Kind } from '../models/kind';
 import { LabelDefaultOut } from '../models/label-default-out';
+import { LabelStatusOut } from '../models/label-status-out';
 import { PhotoOut } from '../models/photo-out';
 import { SlotOut } from '../models/slot-out';
 export interface LocationDetail {
@@ -50,6 +51,7 @@ export interface LocationDetail {
    * The template for this location's own label: the nearest default above it
    */
   label_default: (LabelDefaultOut | null);
+  label_status: LabelStatusOut;
   name: string;
   parent_id: (number | null);
   path: string;

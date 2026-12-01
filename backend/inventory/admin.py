@@ -66,6 +66,7 @@ class BoxAdmin(admin.ModelAdmin):
 class LabelTemplateAdmin(admin.ModelAdmin):
     list_display = ("name", "slug", "page_width_mm", "page_height_mm", "label_width_mm", "label_height_mm")
     prepopulated_fields = {"slug": ("name",)}
+    readonly_fields = ("updated_at",)
 
 
 @admin.register(ShareLink)

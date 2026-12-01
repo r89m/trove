@@ -8,6 +8,8 @@
   --accent: light-dark(#1f6f5c, #5cc2a8);
   --accent-text: light-dark(#ffffff, #10201c);
   --danger: light-dark(#b3372b, #f08a7e);
+  --warn: light-dark(#9a5800, #f0b45c);
+  --warn-bg: light-dark(#fdf4e3, #2c2518);
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }

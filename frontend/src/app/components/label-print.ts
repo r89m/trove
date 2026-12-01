@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api } from '../api/api';
 import { listLabelTemplates } from '../api/functions';
@@ -12,8 +12,16 @@ export function labelPdfUrl(template: string, boxes: string[], locations: string
   return `/api/labels.pdf?${params}`;
 }
 
-/** A default template to start with, and the location it comes from (for the hint). */
-export type SuggestedTemplate = Pick<LabelDefaultOut, 'template' | 'location_name'>;
+/**
+ * A template to start with, and why (for the hint): by default "Default for <location_name>",
+ * or `note` instead when given, e.g. "Last printed with".
+ */
+export type SuggestedTemplate = Pick<LabelDefaultOut, 'template' | 'location_name'> & { note?: string };
+
+/** How long after opening the PDF to assume it has been fetched, if the page never loses focus. */
+const PRINTED_AFTER_MS = 2500;
+/** How long coming back to the page still counts as coming back from the PDF. */
+const WAIT_FOR_RETURN_MS = 5 * 60_000;
 
 /** Template picker plus a button that opens the label PDF for the given boxes and locations. */
 @Component({
@@ -31,9 +39,9 @@ export type SuggestedTemplate = Pick<LabelDefaultOut, 'template' | 'location_nam
     @if (suggested(); as s) {
       <div class="muted hint">
         @if (template() === s.template) {
-          Default for {{ s.location_name }}
+          {{ s.note ?? 'Default for ' + s.location_name }}
         } @else {
-          Default for {{ s.location_name }}: {{ nameOf(s.template) }}
+          {{ s.note ?? 'Default for ' + s.location_name }}: {{ nameOf(s.template) }}
         }
       </div>
     }
@@ -49,8 +57,27 @@ export class LabelPrint {
   readonly template = signal('');
   // By slug, so reloading the same box or location does not undo a template picked by hand.
   private suggestedSlug = computed(() => this.suggested()?.template ?? null);
+  /**
+   * After the PDF was opened, once it has probably been fetched (and so recorded as printed): on
+   * coming back to this page from the PDF's tab or window, or after a short while if it opened
+   * without this page losing focus. Fired again on each return for a few minutes, since the PDF
+   * may load late.
+   */
+  readonly printed = output<void>();
+  private waitUntil = 0;
+  private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
+    const back = () => {
+      if (Date.now() < this.waitUntil && document.visibilityState === 'visible') this.printed.emit();
+    };
+    window.addEventListener('focus', back);
+    document.addEventListener('visibilitychange', back);
+    inject(DestroyRef).onDestroy(() => {
+      window.removeEventListener('focus', back);
+      document.removeEventListener('visibilitychange', back);
+      clearTimeout(this.timer);
+    });
     inject(Api)
       .invoke(listLabelTemplates)
       .then((t) => this.templates.set(t));
@@ -66,6 +93,9 @@ export class LabelPrint {
 
   open() {
     window.open(labelPdfUrl(this.template(), this.boxes(), this.locations()), '_blank', 'noopener');
+    this.waitUntil = Date.now() + WAIT_FOR_RETURN_MS;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.printed.emit(), PRINTED_AFTER_MS);
   }
 
   protected nameOf(slug: string): string {

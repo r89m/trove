@@ -9,6 +9,7 @@ import { errorText } from '../session';
 import { BoxPlacement } from '../components/box-placement';
 import { ContentsCard } from '../components/contents-card';
 import { LabelPrint } from '../components/label-print';
+import { LabelStatusDetail, LabelStatusLine } from '../components/label-status';
 import { PageTab, PageTabs, tabFor } from '../components/page-tabs';
 import { PhotoGallery } from '../components/photo-gallery';
 import { PhotoUpload } from '../components/photo-upload';
@@ -25,7 +26,7 @@ type Tab = (typeof TABS)[number]['id'];
 /** One box, reached by its permanent link (printed on its label). */
 @Component({
   imports: [
-    FormsModule, DatePipe, RouterLink, BoxPlacement, ContentsCard, LabelPrint, PageTabs, PhotoGallery, PhotoUpload, PhotosPanel,
+    FormsModule, DatePipe, RouterLink, BoxPlacement, ContentsCard, LabelPrint, LabelStatusDetail, LabelStatusLine, PageTabs, PhotoGallery, PhotoUpload, PhotosPanel,
   ],
   template: `
     @if (error()) {
@@ -48,6 +49,7 @@ type Tab = (typeof TABS)[number]['id'];
           @if (b.grid_ref) { · cell {{ b.grid_ref }} } @else if (b.position !== null) { · slot {{ b.position }} }
         }
       </p>
+      <app-label-status-line [status]="b.label_status" />
 
       <app-page-tabs label="Sections of this box" [tabs]="tabs" [current]="current()" [counts]="{ photos: b.photos.length }" />
 
@@ -106,7 +108,8 @@ type Tab = (typeof TABS)[number]['id'];
           <div class="card stack">
             <h2>Label</h2>
             <p class="muted">Stick it on the box; scanning it opens this page.</p>
-            <app-label-print [boxes]="[b.code]" [suggested]="b.label_default" />
+            <app-label-status-detail [status]="b.label_status" />
+            <app-label-print [boxes]="[b.code]" [suggested]="b.label_default" (printed)="run(reload)" />
           </div>
 
           <div class="card">

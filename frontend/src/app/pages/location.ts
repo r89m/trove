@@ -9,6 +9,7 @@ import { BoxSummary, LabelTemplateOut, LocationDetail, LocationIn, LocationOut, 
 import { BoxCard } from '../components/box-card';
 import { ContentsCard } from '../components/contents-card';
 import { LabelPrint } from '../components/label-print';
+import { LabelStatusDetail, LabelStatusLine } from '../components/label-status';
 import { PhotoGallery } from '../components/photo-gallery';
 import { PhotoUpload } from '../components/photo-upload';
 import { PageTabs, PageTab, tabFor } from '../components/page-tabs';
@@ -28,7 +29,7 @@ const RENAMED = new Map<string, Tab>([['labels', 'settings']]);
 
 /** Everything in one location, reached by its permanent link. */
 @Component({
-  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, PageTabs, PhotoGallery, PhotoUpload, PhotosPanel, SlotGrid],
+  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, LabelStatusDetail, LabelStatusLine, PageTabs, PhotoGallery, PhotoUpload, PhotosPanel, SlotGrid],
   template: `
     @if (error()) {
       <p class="error">{{ error() }}</p>
@@ -42,6 +43,7 @@ const RENAMED = new Map<string, Tab>([['labels', 'settings']]);
         }
         {{ l.kind }}
       </p>
+      <app-label-status-line [status]="l.label_status" />
 
       <app-page-tabs label="Sections of this location" [tabs]="tabs" [current]="current()" [counts]="{ photos: l.photos.length }" />
 
@@ -140,13 +142,14 @@ const RENAMED = new Map<string, Tab>([['labels', 'settings']]);
           <div class="card stack">
             <h2>Label</h2>
             <p class="muted">Stick it on the shelf or unit; scanning it opens this page.</p>
-            <app-label-print [locations]="[l.code]" [suggested]="l.label_default" />
+            <app-label-status-detail [status]="l.label_status" />
+            <app-label-print [locations]="[l.code]" [suggested]="l.label_default" (printed)="reload()" />
           </div>
 
           @if (l.slots.length) {
             <div class="card stack">
               <h2>Print labels for everything here</h2>
-              <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" [suggested]="l.contents_label_default" />
+              <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" [suggested]="l.contents_label_default" (printed)="reload()" />
             </div>
           }
 
