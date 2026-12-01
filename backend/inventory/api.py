@@ -1,6 +1,8 @@
 """JSON API used by the Angular app. The OpenAPI schema is served at /api/openapi.json."""
 from collections import Counter
 from datetime import datetime
+import logging
+from decimal import Decimal
 from io import BytesIO
 from typing import Literal
 
@@ -12,6 +14,7 @@ from django.db import transaction
 from django.db.models import ProtectedError
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.template import TemplateSyntaxError
 from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from ninja import Field, File, NinjaAPI, Query, Schema, UploadedFile
@@ -20,7 +23,7 @@ from ninja.errors import HttpError
 from ninja.security import django_auth
 from PIL import Image, ImageOps
 
-from .labels import box_label, label_status, location_label, record_prints, render_label_pdf
+from .labels import label_for, label_status, record_prints, render_label_pdf, render_label_preview
 from .models import (
     MAX_GRID_COLUMNS,
     MAX_GRID_ROWS,
@@ -38,6 +41,8 @@ from .models import (
 )
 from .search import search as find
 from .views import serve_protected
+
+log = logging.getLogger(__name__)
 
 MAX_PHOTO_PX = 2000
 # How many item names a slot in a location's overview shows before "+N more".
@@ -411,6 +416,40 @@ class LabelToPrintOut(Schema):
     default_template: str | None = Field(
         description="Slug of the default template for its label (its location's, or the nearest above)"
     )
+
+
+class LabelPreviewOut(Schema):
+    """The first page of the label PDF as it would print, as a PNG. Previewing records nothing as printed."""
+
+    image: str = Field(description="data:image/png;base64,... of the first page")
+    width_px: int
+    height_px: int
+    pages: int = Field(description="How many pages the whole PDF would have")
+    labels: int = Field(description="How many labels the whole PDF would have")
+    page_width_mm: float
+    page_height_mm: float
+
+
+# Bounds for a template sent inline: generous for any label stock, small enough to render quickly.
+MAX_TEMPLATE_MM = 1000
+MAX_TEMPLATE_SOURCE = 100_000
+
+
+class LabelTemplateIn(Schema):
+    """A label template's definition, as in LabelTemplate, without saving it. Sizes are rounded to 0.1 mm."""
+
+    page_width_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM)
+    page_height_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM)
+    label_width_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM)
+    label_height_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM)
+    html: str = Field(max_length=MAX_TEMPLATE_SOURCE, description="Django template rendered once per label")
+    css: str = Field("", max_length=MAX_TEMPLATE_SOURCE)
+
+
+class LabelPreviewIn(Schema):
+    template: LabelTemplateIn
+    codes: list[str] = Field([], description="Box codes, in order")
+    locations: list[str] = Field([], description="Location codes, after the boxes, in order")
 
 
 class LabelTemplateOut(Schema):
@@ -922,6 +961,21 @@ def list_label_templates(request):
     return LabelTemplate.objects.all()
 
 
+def _things_to_label(codes: list[str], locations: list[str]) -> list:
+    """The boxes in `codes` followed by the locations in `locations`, in the order given; unknown codes left out."""
+    codes = [c.upper() for c in codes]
+    locations = [c.upper() for c in locations]
+    boxes = {b.code: b for b in _boxes().filter(code__in=codes)}
+    places = {
+        l.code: l
+        for l in Location.objects.select_related("parent__parent__parent").filter(code__in=locations)
+    }
+    things = [boxes[c] for c in codes if c in boxes] + [places[c] for c in locations if c in places]
+    if not things:
+        raise HttpError(400, "Nothing to print")
+    return things
+
+
 @api.get("/labels.pdf", include_in_schema=False)
 def labels_pdf(
     request,
@@ -931,17 +985,8 @@ def labels_pdf(
 ):
     """Labels for the boxes in `codes` followed by the locations in `locations`, in the order given."""
     label_template = get_object_or_404(LabelTemplate, slug=template)
-    codes = [c.upper() for c in codes]
-    locations = [c.upper() for c in locations]
-    boxes = {b.code: b for b in _boxes().filter(code__in=codes)}
-    places = {
-        l.code: l
-        for l in Location.objects.select_related("parent__parent__parent").filter(code__in=locations)
-    }
-    things = [boxes[c] for c in codes if c in boxes] + [places[c] for c in locations if c in places]
-    labels = [box_label(t) if isinstance(t, Box) else location_label(t) for t in things]
-    if not labels:
-        raise HttpError(400, "Nothing to print")
+    things = _things_to_label(codes, locations)
+    labels = [label_for(t) for t in things]
     # Opening the PDF counts as printing: note what each label says, read while rendering it.
     used: list[dict] = []
     pdf = render_label_pdf(label_template, labels, used=used)
@@ -950,6 +995,70 @@ def labels_pdf(
     response = HttpResponse(pdf, content_type="application/pdf")
     response["Content-Disposition"] = 'inline; filename="labels.pdf"'
     return response
+
+
+def _preview(template: LabelTemplate, codes: list[str], locations: list[str]) -> dict:
+    """The first page of the PDF labels.pdf would serve, without recording anything as printed."""
+    labels = [label_for(t) for t in _things_to_label(codes, locations)]
+    try:
+        preview = render_label_preview(template, labels)
+    except TemplateSyntaxError as e:
+        raise HttpError(400, f"The template has an error: {e}")
+    except Exception as e:  # a broken template or stylesheet can fail in many ways; say so instead of a 500
+        log.exception("Label preview failed")
+        raise HttpError(400, f"The label could not be rendered: {e}")
+    return {
+        "image": preview.data_uri,
+        "width_px": preview.width_px,
+        "height_px": preview.height_px,
+        "pages": preview.pages,
+        "labels": preview.labels,
+        "page_width_mm": template.page_width_mm,
+        "page_height_mm": template.page_height_mm,
+    }
+
+
+@api.get("/labels/preview", response=LabelPreviewOut, tags=["labels"])
+def preview_labels(
+    request,
+    template: str,
+    codes: list[str] = Query(default=[]),
+    locations: list[str] = Query(default=[]),
+):
+    """Page 1 of the label PDF for these boxes and locations with a saved template. Records nothing as printed."""
+    return _preview(get_object_or_404(LabelTemplate, slug=template), codes, locations)
+
+
+def _mm(value: float) -> Decimal:
+    """A size as LabelTemplate stores it: to 0.1 mm, and never 0."""
+    return max(Decimal(str(round(value, 1))), Decimal("0.1"))
+
+
+def can_edit_label_templates(user) -> bool:
+    """Who may preview an unsaved template: whoever may change templates in Django admin."""
+    return user.is_active and user.is_staff and user.has_perm("inventory.change_labeltemplate")
+
+
+@api.post("/labels/preview", response=LabelPreviewOut, tags=["labels"])
+def preview_label_template(request, data: LabelPreviewIn):
+    """Page 1 of the label PDF with a template given inline (not saved), e.g. one being edited.
+
+    Only for those allowed to edit templates in admin, since the template is code run on the server.
+    Records nothing as printed.
+    """
+    if not can_edit_label_templates(request.user):
+        raise HttpError(403, "Only those who can edit label templates can preview one")
+    t = data.template
+    template = LabelTemplate(
+        name="Preview",
+        page_width_mm=_mm(t.page_width_mm),
+        page_height_mm=_mm(t.page_height_mm),
+        label_width_mm=_mm(t.label_width_mm),
+        label_height_mm=_mm(t.label_height_mm),
+        html=t.html,
+        css=t.css,
+    )
+    return _preview(template, data.codes, data.locations)
 
 
 @api.get("/label-status", response=list[LabelToPrintOut], tags=["labels"])

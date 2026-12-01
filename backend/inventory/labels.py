@@ -1,4 +1,7 @@
 """Render labels for boxes and locations to a PDF sized exactly to the label stock."""
+import base64
+import io
+import math
 from dataclasses import asdict, dataclass, fields as dataclass_fields
 
 from django.db import transaction
@@ -172,6 +175,68 @@ def render_label_pdf(template: LabelTemplate, labels: list[Label], used: list[di
     from weasyprint import HTML
 
     return HTML(string=render_label_html(template, labels, used)).write_pdf()
+
+
+# ---------------------------------------------------------------- preview
+
+# The preview image's longest side, in pixels: twice what the app shows at most, so text stays sharp.
+PREVIEW_MAX_PX = 1200
+
+
+@dataclass
+class LabelPreview:
+    """The first page of what the PDF would be, as a PNG."""
+
+    png: bytes
+    width_px: int
+    height_px: int
+    pages: int  # how many pages the whole PDF would have
+    labels: int  # how many labels the whole PDF would have
+
+    @property
+    def data_uri(self) -> str:
+        return "data:image/png;base64," + base64.b64encode(self.png).decode("ascii")
+
+
+def first_page_png(pdf: bytes, max_px: int = PREVIEW_MAX_PX) -> tuple[bytes, int, int]:
+    """The PDF's first page rasterised (by PDFium) to a PNG whose longest side is `max_px`."""
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(pdf)
+    try:
+        page = doc[0]
+        width_pt, height_pt = page.get_size()
+        bitmap = page.render(scale=max_px / max(width_pt, height_pt), fill_color=(255, 255, 255, 255))
+        image = bitmap.to_pil()
+        page.close()
+    finally:
+        doc.close()
+    out = io.BytesIO()
+    image.convert("L" if _is_grey(image) else "RGB").save(out, "PNG", compress_level=6)
+    return out.getvalue(), image.width, image.height
+
+
+def _is_grey(image) -> bool:
+    """Whether the picture has no colour in it, so it can be stored as greyscale (a third of the size)."""
+    from PIL import ImageChops
+
+    rgb = image.convert("RGB")
+    r, g, b = rgb.split()
+    return ImageChops.difference(r, g).getbbox() is None and ImageChops.difference(g, b).getbbox() is None
+
+
+def render_label_preview(template: LabelTemplate, labels: list[Label]) -> LabelPreview:
+    """The first page of the label PDF, rendered exactly as the PDF is (same HTML, CSS and tiling).
+
+    Only the labels on the first page are rendered: page one of the PDF of all of them is the same.
+    Nothing is recorded as printed. `template` need not be saved, so an edited one can be previewed.
+    """
+    if not labels:
+        raise ValueError("no labels to preview")
+    per_page = template.per_page
+    pdf = render_label_pdf(template, labels[:per_page])
+    png, width, height = first_page_png(pdf)
+    return LabelPreview(png, width, height, pages=math.ceil(len(labels) / per_page), labels=len(labels))
 
 
 # ---------------------------------------------------------------- printed labels going out of date

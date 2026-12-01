@@ -1,8 +1,10 @@
 import { Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Api } from '../api/api';
 import { listLabelTemplates } from '../api/functions';
 import { LabelDefaultOut, LabelTemplateOut } from '../api/models';
+import { LabelPreview } from './label-preview';
 
 /** Address of the label PDF. It is opened directly so the browser's own print dialog handles it. */
 export function labelPdfUrl(template: string, boxes: string[], locations: string[] = []): string {
@@ -26,7 +28,7 @@ const WAIT_FOR_RETURN_MS = 5 * 60_000;
 /** Template picker plus a button that opens the label PDF for the given boxes and locations. */
 @Component({
   selector: 'app-label-print',
-  imports: [FormsModule],
+  imports: [FormsModule, LabelPreview, NgTemplateOutlet],
   template: `
     <div class="row">
       <select class="grow" [ngModel]="template()" (ngModelChange)="template.set($event)" aria-label="Label template">
@@ -45,14 +47,37 @@ const WAIT_FOR_RETURN_MS = 5 * 60_000;
         }
       </div>
     }
+    @if (boxes().length + locations().length) {
+      @if (collapsedPreview()) {
+        <details class="preview" (toggle)="previewOpen.set($any($event.target).open)">
+          <summary>Preview</summary>
+          @if (previewOpen()) {
+            <ng-container *ngTemplateOutlet="preview" />
+          }
+        </details>
+      } @else {
+        <div class="preview"><ng-container *ngTemplateOutlet="preview" /></div>
+      }
+    }
+    <ng-template #preview>
+      <app-label-preview [template]="template()" [pageSize]="chosen()" [boxes]="boxes()" [locations]="locations()" />
+    </ng-template>
   `,
-  styles: `.hint { margin-top: 4px; }`,
+  styles: `
+    .hint { margin-top: 4px; }
+    .preview { margin-top: 10px; }
+    summary { cursor: pointer; color: var(--muted); }
+    details[open] summary { margin-bottom: 8px; }
+  `,
 })
 export class LabelPrint {
   readonly boxes = input<string[]>([]);
   readonly locations = input<string[]>([]);
   /** Preselected when given (it can still be changed); without one the first template is. */
   readonly suggested = input<SuggestedTemplate | null>(null);
+  /** Put the preview behind a "Preview" disclosure (fetched only when opened), for pages with several. */
+  readonly collapsedPreview = input(false);
+  protected readonly previewOpen = signal(false);
   readonly templates = signal<LabelTemplateOut[]>([]);
   readonly template = signal('');
   // By slug, so reloading the same box or location does not undo a template picked by hand.
@@ -97,6 +122,8 @@ export class LabelPrint {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.printed.emit(), PRINTED_AFTER_MS);
   }
+
+  protected chosen = computed(() => this.templates().find((t) => t.slug === this.template()) ?? null);
 
   protected nameOf(slug: string): string {
     return this.templates().find((t) => t.slug === slug)?.name ?? slug;

@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 import tempfile
@@ -1417,3 +1418,157 @@ class LabelStatusTests(TestCase):
         self.print_labels(boxes=[self.box.code], locations=[self.garage.code, self.unit.code])
         self.assertEqual(self.client.get("/api/label-status").json(), [])
         self.assertEqual(Client().get("/api/label-status").status_code, 401)
+
+
+def fake_label_pdf(template, labels, used=None):
+    """A blank PDF of the template's page size, after rendering the HTML (WeasyPrint needs Pango)."""
+    import pypdfium2 as pdfium
+
+    render_label_html(template, labels, used)
+    doc = pdfium.PdfDocument.new()
+    pt = 72 / 25.4
+    doc.new_page(float(template.page_width_mm) * pt, float(template.page_height_mm) * pt)
+    out = BytesIO()
+    doc.save(out)
+    doc.close()
+    return out.getvalue()
+
+
+class LabelPreviewTests(TestCase):
+    """The preview is page 1 of the PDF, made the same way, and never counts as printing."""
+
+    def setUp(self):
+        self.client = Client()
+        User = get_user_model()
+        self.user = User.objects.create_user("sam", password="correct horse battery")
+        self.client.login(username="sam", password="correct horse battery")
+        call_command("seed_label_templates", stdout=StringIO())
+        self.unit = Location.objects.create(name="Tool unit", kind="unit", grid_columns=3, grid_rows=3)
+        self.boxes = [Box.objects.create(name=f"Box {i}", location=self.unit, position=i + 1) for i in range(5)]
+        render = mock.patch("inventory.labels.render_label_pdf", side_effect=fake_label_pdf)
+        self.render = render.start()
+        self.addCleanup(render.stop)
+
+    def preview(self, template="100x150-full", boxes=(), locations=(), client=None):
+        query = "&".join([f"template={template}", *(f"codes={c}" for c in boxes), *(f"locations={c}" for c in locations)])
+        return (client or self.client).get(f"/api/labels/preview?{query}")
+
+    def inline(self, client=None, **template):
+        definition = {
+            "page_width_mm": 100, "page_height_mm": 150, "label_width_mm": 100, "label_height_mm": 50,
+            "html": "<b>{{ name }}</b> {{ position_text }}", "css": "b { color: red }", **template,
+        }
+        body = {"template": definition, "codes": [b.code for b in self.boxes], "locations": [self.unit.code]}
+        return post(client or self.client, "/api/labels/preview", body)
+
+    def staff_client(self, perm=True):
+        user = get_user_model().objects.create_user("ed", password="correct horse battery", is_staff=True)
+        if perm:
+            from django.contrib.auth.models import Permission
+
+            user.user_permissions.add(Permission.objects.get(codename="change_labeltemplate"))
+        client = Client()
+        client.login(username="ed", password="correct horse battery")
+        return client
+
+    def test_preview_is_the_first_page_as_png(self):
+        codes = [b.code for b in self.boxes]
+        r = self.preview("100x150-3up", codes, [self.unit.code])
+        self.assertEqual(r.status_code, 200, r.content)
+        data = r.json()
+        self.assertEqual((data["labels"], data["pages"]), (6, 2))
+        self.assertEqual((data["page_width_mm"], data["page_height_mm"]), (100, 150))
+        self.assertTrue(data["image"].startswith("data:image/png;base64,"))
+        png = Image.open(BytesIO(base64.b64decode(data["image"].split(",", 1)[1])))
+        self.assertEqual(png.size, (data["width_px"], data["height_px"]))
+        self.assertEqual(max(png.size), 1200)
+        self.assertAlmostEqual(png.width / png.height, 100 / 150, places=2)
+        # Only the first page's labels are rendered, with the same template and label data as the PDF.
+        template, labels = self.render.call_args.args
+        self.assertEqual(template.slug, "100x150-3up")
+        self.assertEqual([l.name for l in labels], ["Box 0", "Box 1", "Box 2"])
+        self.assertEqual(labels[1].position, "B1")
+
+    def test_landscape_template_gives_a_landscape_picture(self):
+        data = self.preview("150x100-2up", [self.boxes[0].code]).json()
+        self.assertGreater(data["width_px"], data["height_px"])
+        self.assertEqual((data["pages"], data["labels"]), (1, 1))
+
+    def test_previewing_never_records_a_print(self):
+        self.assertEqual(self.preview("100x150-full", [self.boxes[0].code], [self.unit.code]).status_code, 200)
+        self.assertEqual(self.inline(client=self.staff_client()).status_code, 200)
+        self.assertFalse(LabelPrint.objects.exists())
+        self.assertEqual(self.client.get(f"/api/boxes/{self.boxes[0].code}").json()["label_status"]["state"], "never")
+        # Opening the PDF still does.
+        with mock.patch("inventory.api.render_label_pdf", side_effect=fake_label_pdf):
+            r = self.client.get(f"/api/labels.pdf?template=100x150-full&codes={self.boxes[0].code}")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(LabelPrint.objects.count(), 1)
+
+    def test_same_checks_as_the_pdf(self):
+        code = self.boxes[0].code
+        self.assertEqual(self.client.get(f"/api/labels/preview?codes={code}").status_code, 422)
+        self.assertEqual(self.preview("nope", [code]).status_code, 404)
+        self.assertEqual(self.preview("100x150-full").status_code, 400)
+        self.assertEqual(self.preview("100x150-full", ["ZZZZZ"]).status_code, 400)
+        self.assertEqual(self.preview("100x150-full", [code.lower()]).status_code, 200)
+        self.assertEqual(self.preview("100x150-full", [code], client=Client()).status_code, 401)
+
+    def test_a_broken_saved_template_says_so(self):
+        LabelTemplate.objects.filter(slug="100x150-full").update(html="{% if %}")
+        r = self.preview("100x150-full", [self.boxes[0].code])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("template has an error", r.json()["detail"])
+
+    def test_inline_template_is_for_those_who_may_edit_templates(self):
+        self.assertEqual(self.inline().status_code, 403)
+        self.assertEqual(self.inline(client=self.staff_client(perm=False)).status_code, 403)
+        self.assertEqual(self.inline(client=Client()).status_code, 401)
+        admin = get_user_model().objects.create_superuser("root", password="correct horse battery")
+        client = Client()
+        client.force_login(admin)
+        self.assertEqual(self.inline(client=client).status_code, 200)
+
+    def test_inline_template_is_rendered_as_given(self):
+        r = self.inline(client=self.staff_client(), page_width_mm=150, page_height_mm=100.04, label_width_mm=75)
+        self.assertEqual(r.status_code, 200, r.content)
+        data = r.json()
+        # 2 × 2 labels a page: 5 boxes and a location make 2 pages.
+        self.assertEqual((data["labels"], data["pages"], data["page_height_mm"]), (6, 2, 100))
+        self.assertGreater(data["width_px"], data["height_px"])
+        template, labels = self.render.call_args.args
+        self.assertIsNone(template.pk)
+        self.assertEqual((template.per_page, len(labels)), (4, 4))
+        self.assertEqual(template.css, "b { color: red }")
+        self.assertIn("<b>Box 0</b> Slot A1 in Tool unit", render_label_html(template, labels[:1]))
+        self.assertFalse(LabelTemplate.objects.filter(name="Preview").exists())
+
+    def test_inline_template_is_checked(self):
+        client = self.staff_client()
+        self.assertEqual(self.inline(client=client, page_width_mm=0).status_code, 422)
+        self.assertEqual(self.inline(client=client, label_height_mm=5000).status_code, 422)
+        self.assertEqual(self.inline(client=client, html="x" * 100_001).status_code, 422)
+        r = self.inline(client=client, html="{% for %}")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("template has an error", r.json()["detail"])
+        r = post(client, "/api/labels/preview", {"template": {"page_width_mm": 1, "page_height_mm": 1,
+                 "label_width_mm": 1, "label_height_mm": 1, "html": "x"}})
+        self.assertEqual(r.status_code, 400)  # nothing to print
+
+
+class FirstPagePngTests(TestCase):
+    def test_rasterises_page_one_at_the_longest_side(self):
+        import pypdfium2 as pdfium
+
+        from .labels import first_page_png
+
+        doc = pdfium.PdfDocument.new()
+        doc.new_page(150 * 72 / 25.4, 100 * 72 / 25.4)
+        doc.new_page(10, 10)
+        out = BytesIO()
+        doc.save(out)
+        png, width, height = first_page_png(out.getvalue(), max_px=600)
+        self.assertEqual(width, 600)
+        self.assertAlmostEqual(height, 400, delta=1)  # PDFium rounds the page up to whole pixels
+        image = Image.open(BytesIO(png))
+        self.assertEqual((image.size, image.mode, image.getpixel((5, 5))), ((width, height), "L", 255))

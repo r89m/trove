@@ -80,7 +80,7 @@ interface PrintGroup {
           @for (g of groups(); track g.key) {
             <div class="group">
               <span class="muted">{{ g.boxes.length + g.locations.length }} selected</span>
-              <app-label-print [boxes]="g.boxes" [locations]="g.locations" [suggested]="g.suggested" (printed)="loadNeeds()" />
+              <app-label-print [boxes]="g.boxes" [locations]="g.locations" [suggested]="g.suggested" [collapsedPreview]="true" (printed)="loadNeeds()" />
             </div>
           }
         </div>

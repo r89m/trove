@@ -1101,6 +1101,106 @@
         ]
       }
     },
+    "/api/labels/preview": {
+      "get": {
+        "operationId": "preview_labels",
+        "summary": "Preview Labels",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "template",
+            "schema": {
+              "title": "Template",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "codes",
+            "schema": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Codes",
+              "type": "array"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "locations",
+            "schema": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Locations",
+              "type": "array"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelPreviewOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "Page 1 of the label PDF for these boxes and locations with a saved template. Records nothing as printed.",
+        "tags": [
+          "labels"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "preview_label_template",
+        "summary": "Preview Label Template",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelPreviewOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "Page 1 of the label PDF with a template given inline (not saved), e.g. one being edited.\n\nOnly for those allowed to edit templates in admin, since the template is code run on the server.\nRecords nothing as printed.",
+        "tags": [
+          "labels"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelPreviewIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/label-status": {
       "get": {
         "operationId": "labels_to_print",
@@ -2666,6 +2766,133 @@
           "per_page"
         ],
         "title": "LabelTemplateOut",
+        "type": "object"
+      },
+      "LabelPreviewOut": {
+        "description": "The first page of the label PDF as it would print, as a PNG. Previewing records nothing as printed.",
+        "properties": {
+          "image": {
+            "description": "data:image/png;base64,... of the first page",
+            "title": "Image",
+            "type": "string"
+          },
+          "width_px": {
+            "title": "Width Px",
+            "type": "integer"
+          },
+          "height_px": {
+            "title": "Height Px",
+            "type": "integer"
+          },
+          "pages": {
+            "description": "How many pages the whole PDF would have",
+            "title": "Pages",
+            "type": "integer"
+          },
+          "labels": {
+            "description": "How many labels the whole PDF would have",
+            "title": "Labels",
+            "type": "integer"
+          },
+          "page_width_mm": {
+            "title": "Page Width Mm",
+            "type": "number"
+          },
+          "page_height_mm": {
+            "title": "Page Height Mm",
+            "type": "number"
+          }
+        },
+        "required": [
+          "image",
+          "width_px",
+          "height_px",
+          "pages",
+          "labels",
+          "page_width_mm",
+          "page_height_mm"
+        ],
+        "title": "LabelPreviewOut",
+        "type": "object"
+      },
+      "LabelPreviewIn": {
+        "properties": {
+          "template": {
+            "$ref": "#/components/schemas/LabelTemplateIn"
+          },
+          "codes": {
+            "default": [],
+            "description": "Box codes, in order",
+            "items": {
+              "type": "string"
+            },
+            "title": "Codes",
+            "type": "array"
+          },
+          "locations": {
+            "default": [],
+            "description": "Location codes, after the boxes, in order",
+            "items": {
+              "type": "string"
+            },
+            "title": "Locations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "title": "LabelPreviewIn",
+        "type": "object"
+      },
+      "LabelTemplateIn": {
+        "description": "A label template's definition, as in LabelTemplate, without saving it. Sizes are rounded to 0.1 mm.",
+        "properties": {
+          "page_width_mm": {
+            "exclusiveMinimum": 0,
+            "maximum": 1000,
+            "title": "Page Width Mm",
+            "type": "number"
+          },
+          "page_height_mm": {
+            "exclusiveMinimum": 0,
+            "maximum": 1000,
+            "title": "Page Height Mm",
+            "type": "number"
+          },
+          "label_width_mm": {
+            "exclusiveMinimum": 0,
+            "maximum": 1000,
+            "title": "Label Width Mm",
+            "type": "number"
+          },
+          "label_height_mm": {
+            "exclusiveMinimum": 0,
+            "maximum": 1000,
+            "title": "Label Height Mm",
+            "type": "number"
+          },
+          "html": {
+            "description": "Django template rendered once per label",
+            "maxLength": 100000,
+            "title": "Html",
+            "type": "string"
+          },
+          "css": {
+            "default": "",
+            "maxLength": 100000,
+            "title": "Css",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page_width_mm",
+          "page_height_mm",
+          "label_width_mm",
+          "label_height_mm",
+          "html"
+        ],
+        "title": "LabelTemplateIn",
         "type": "object"
       },
       "LabelToPrintOut": {

@@ -57,5 +57,9 @@ export type { DeleteShare$Params as DeleteShare$Params } from './fn/shares/delet
 export { deleteShare as deleteShare } from './fn/shares/delete-share';
 export type { ListLabelTemplates$Params as ListLabelTemplates$Params } from './fn/labels/list-label-templates';
 export { listLabelTemplates as listLabelTemplates } from './fn/labels/list-label-templates';
+export type { PreviewLabels$Params as PreviewLabels$Params } from './fn/labels/preview-labels';
+export { previewLabels as previewLabels } from './fn/labels/preview-labels';
+export type { PreviewLabelTemplate$Params as PreviewLabelTemplate$Params } from './fn/labels/preview-label-template';
+export { previewLabelTemplate as previewLabelTemplate } from './fn/labels/preview-label-template';
 export type { LabelsToPrint$Params as LabelsToPrint$Params } from './fn/labels/labels-to-print';
 export { labelsToPrint as labelsToPrint } from './fn/labels/labels-to-print';
