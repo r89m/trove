@@ -1099,6 +1099,193 @@
             "SessionAuth": []
           }
         ]
+      },
+      "post": {
+        "operationId": "create_label_design",
+        "summary": "Create Label Design",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelTemplateDetail"
+                }
+              }
+            }
+          }
+        },
+        "description": "A new template designed in the label editor. Its slug comes from the name and never changes.",
+        "tags": [
+          "labels"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelDesignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/label-templates/{slug}": {
+      "get": {
+        "operationId": "get_label_template",
+        "summary": "Get Label Template",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelTemplateDetail"
+                }
+              }
+            }
+          }
+        },
+        "description": "One template, with its design when it was made in the label editor.",
+        "tags": [
+          "labels"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "update_label_design",
+        "summary": "Update Label Design",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelTemplateDetail"
+                }
+              }
+            }
+          }
+        },
+        "description": "Replace a designed template's name, sizes and layout. Hand-written templates are refused (409).",
+        "tags": [
+          "labels"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelDesignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "delete_label_design",
+        "summary": "Delete Label Design",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "description": "Delete a designed template. Locations using it as their default go back to inheriting one.",
+        "tags": [
+          "labels"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/label-templates/{slug}/duplicate": {
+      "post": {
+        "operationId": "duplicate_label_design",
+        "summary": "Duplicate Label Design",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelTemplateDetail"
+                }
+              }
+            }
+          }
+        },
+        "description": "A copy of a designed template, named \"Copy of ...\".",
+        "tags": [
+          "labels"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
       }
     },
     "/api/labels/preview": {
@@ -1180,7 +1367,7 @@
             }
           }
         },
-        "description": "Page 1 of the label PDF with a template given inline (not saved), e.g. one being edited.\n\nOnly for those allowed to edit templates in admin, since the template is code run on the server.\nRecords nothing as printed.",
+        "description": "Page 1 of the label PDF with a template given inline (not saved), e.g. one being edited.\n\nGive html and css, or a layout from the label editor. With `single`, the picture is just the\nfirst label. Only for those allowed to edit templates in admin, since the template is code run\non the server. Records nothing as printed.",
         "tags": [
           "labels"
         ],
@@ -1253,13 +1440,19 @@
           "needs_setup": {
             "title": "Needs Setup",
             "type": "boolean"
+          },
+          "can_edit_label_templates": {
+            "description": "May design label templates and preview unsaved ones",
+            "title": "Can Edit Label Templates",
+            "type": "boolean"
           }
         },
         "required": [
           "authenticated",
           "username",
           "is_staff",
-          "needs_setup"
+          "needs_setup",
+          "can_edit_label_templates"
         ],
         "title": "SessionOut",
         "type": "object"
@@ -2754,6 +2947,16 @@
           "per_page": {
             "title": "Per Page",
             "type": "integer"
+          },
+          "has_layout": {
+            "description": "Designed in the label editor; otherwise hand-written (edited in admin)",
+            "title": "Has Layout",
+            "type": "boolean"
+          },
+          "default_for": {
+            "description": "How many locations have it as their default label template",
+            "title": "Default For",
+            "type": "integer"
           }
         },
         "required": [
@@ -2763,9 +2966,525 @@
           "page_height_mm",
           "label_width_mm",
           "label_height_mm",
-          "per_page"
+          "per_page",
+          "has_layout",
+          "default_for"
         ],
         "title": "LabelTemplateOut",
+        "type": "object"
+      },
+      "BoxElement": {
+        "additionalProperties": false,
+        "description": "A rectangle: an outline, or filled for a solid block or (made thin) a line.",
+        "properties": {
+          "id": {
+            "description": "Unique within the layout",
+            "pattern": "^[A-Za-z0-9_-]{1,40}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "x": {
+            "description": "Left edge, mm from the label's left",
+            "maximum": 1000,
+            "minimum": 0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "description": "Top edge, mm from the label's top",
+            "maximum": 1000,
+            "minimum": 0,
+            "title": "Y",
+            "type": "number"
+          },
+          "w": {
+            "description": "Width in mm",
+            "maximum": 1000,
+            "minimum": 0.1,
+            "title": "W",
+            "type": "number"
+          },
+          "h": {
+            "description": "Height in mm",
+            "maximum": 1000,
+            "minimum": 0.1,
+            "title": "H",
+            "type": "number"
+          },
+          "hide_when_empty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "name",
+                  "description",
+                  "code",
+                  "location",
+                  "position",
+                  "position_in",
+                  "position_text",
+                  "behind"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Left out when this label field is empty",
+            "title": "Hide When Empty"
+          },
+          "type": {
+            "const": "box",
+            "title": "Type",
+            "type": "string"
+          },
+          "border": {
+            "default": 0.3,
+            "description": "mm; 0 for none",
+            "maximum": 20,
+            "minimum": 0,
+            "title": "Border",
+            "type": "number"
+          },
+          "radius": {
+            "default": 0,
+            "description": "Corner radius, mm",
+            "maximum": 100,
+            "minimum": 0,
+            "title": "Radius",
+            "type": "number"
+          },
+          "fill": {
+            "default": false,
+            "title": "Fill",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "x",
+          "y",
+          "w",
+          "h",
+          "type"
+        ],
+        "title": "BoxElement",
+        "type": "object"
+      },
+      "LabelTemplateDetail": {
+        "properties": {
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "page_width_mm": {
+            "title": "Page Width Mm",
+            "type": "number"
+          },
+          "page_height_mm": {
+            "title": "Page Height Mm",
+            "type": "number"
+          },
+          "label_width_mm": {
+            "title": "Label Width Mm",
+            "type": "number"
+          },
+          "label_height_mm": {
+            "title": "Label Height Mm",
+            "type": "number"
+          },
+          "per_page": {
+            "title": "Per Page",
+            "type": "integer"
+          },
+          "has_layout": {
+            "description": "Designed in the label editor; otherwise hand-written (edited in admin)",
+            "title": "Has Layout",
+            "type": "boolean"
+          },
+          "default_for": {
+            "description": "How many locations have it as their default label template",
+            "title": "Default For",
+            "type": "integer"
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Layout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The design, for a template made in the label editor"
+          },
+          "updated_at": {
+            "description": "When what it prints last changed",
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "name",
+          "page_width_mm",
+          "page_height_mm",
+          "label_width_mm",
+          "label_height_mm",
+          "per_page",
+          "has_layout",
+          "default_for",
+          "layout",
+          "updated_at"
+        ],
+        "title": "LabelTemplateDetail",
+        "type": "object"
+      },
+      "Layout": {
+        "additionalProperties": false,
+        "description": "A label design: elements in stacking order, the first at the back.",
+        "properties": {
+          "elements": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "box": "#/components/schemas/BoxElement",
+                  "qr": "#/components/schemas/QrElement",
+                  "text": "#/components/schemas/TextElement"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/QrElement"
+                },
+                {
+                  "$ref": "#/components/schemas/TextElement"
+                },
+                {
+                  "$ref": "#/components/schemas/BoxElement"
+                }
+              ]
+            },
+            "maxItems": 100,
+            "title": "Elements",
+            "type": "array"
+          }
+        },
+        "title": "Layout",
+        "type": "object"
+      },
+      "QrElement": {
+        "additionalProperties": false,
+        "description": "The QR code, as large a square as fits, centred in the box.",
+        "properties": {
+          "id": {
+            "description": "Unique within the layout",
+            "pattern": "^[A-Za-z0-9_-]{1,40}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "x": {
+            "description": "Left edge, mm from the label's left",
+            "maximum": 1000,
+            "minimum": 0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "description": "Top edge, mm from the label's top",
+            "maximum": 1000,
+            "minimum": 0,
+            "title": "Y",
+            "type": "number"
+          },
+          "w": {
+            "description": "Width in mm",
+            "maximum": 1000,
+            "minimum": 0.1,
+            "title": "W",
+            "type": "number"
+          },
+          "h": {
+            "description": "Height in mm",
+            "maximum": 1000,
+            "minimum": 0.1,
+            "title": "H",
+            "type": "number"
+          },
+          "hide_when_empty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "name",
+                  "description",
+                  "code",
+                  "location",
+                  "position",
+                  "position_in",
+                  "position_text",
+                  "behind"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Left out when this label field is empty",
+            "title": "Hide When Empty"
+          },
+          "type": {
+            "const": "qr",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "x",
+          "y",
+          "w",
+          "h",
+          "type"
+        ],
+        "title": "QrElement",
+        "type": "object"
+      },
+      "TextElement": {
+        "additionalProperties": false,
+        "description": "Text, with {name}, {code}... replaced by the label's fields.",
+        "properties": {
+          "id": {
+            "description": "Unique within the layout",
+            "pattern": "^[A-Za-z0-9_-]{1,40}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "x": {
+            "description": "Left edge, mm from the label's left",
+            "maximum": 1000,
+            "minimum": 0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "description": "Top edge, mm from the label's top",
+            "maximum": 1000,
+            "minimum": 0,
+            "title": "Y",
+            "type": "number"
+          },
+          "w": {
+            "description": "Width in mm",
+            "maximum": 1000,
+            "minimum": 0.1,
+            "title": "W",
+            "type": "number"
+          },
+          "h": {
+            "description": "Height in mm",
+            "maximum": 1000,
+            "minimum": 0.1,
+            "title": "H",
+            "type": "number"
+          },
+          "hide_when_empty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "name",
+                  "description",
+                  "code",
+                  "location",
+                  "position",
+                  "position_in",
+                  "position_text",
+                  "behind"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Left out when this label field is empty",
+            "title": "Hide When Empty"
+          },
+          "type": {
+            "const": "text",
+            "title": "Type",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Text",
+            "type": "string"
+          },
+          "font_size": {
+            "default": 10,
+            "description": "pt",
+            "maximum": 200,
+            "minimum": 2,
+            "title": "Font Size",
+            "type": "number"
+          },
+          "line_height": {
+            "default": 1.2,
+            "description": "Times the font size",
+            "maximum": 4,
+            "minimum": 0.5,
+            "title": "Line Height",
+            "type": "number"
+          },
+          "letter_spacing": {
+            "default": 0,
+            "description": "pt",
+            "maximum": 20,
+            "minimum": 0,
+            "title": "Letter Spacing",
+            "type": "number"
+          },
+          "bold": {
+            "default": false,
+            "title": "Bold",
+            "type": "boolean"
+          },
+          "italic": {
+            "default": false,
+            "title": "Italic",
+            "type": "boolean"
+          },
+          "uppercase": {
+            "default": false,
+            "title": "Uppercase",
+            "type": "boolean"
+          },
+          "mono": {
+            "default": false,
+            "title": "Mono",
+            "type": "boolean"
+          },
+          "align": {
+            "default": "left",
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ],
+            "title": "Align",
+            "type": "string"
+          },
+          "valign": {
+            "default": "top",
+            "enum": [
+              "top",
+              "middle",
+              "bottom"
+            ],
+            "title": "Valign",
+            "type": "string"
+          },
+          "wrap": {
+            "default": true,
+            "description": "Wrap onto more lines (cut off at the box); else one line ending in …",
+            "title": "Wrap",
+            "type": "boolean"
+          },
+          "border": {
+            "default": 0,
+            "description": "mm; 0 for none",
+            "maximum": 20,
+            "minimum": 0,
+            "title": "Border",
+            "type": "number"
+          },
+          "radius": {
+            "default": 0,
+            "description": "Corner radius, mm",
+            "maximum": 100,
+            "minimum": 0,
+            "title": "Radius",
+            "type": "number"
+          },
+          "padding": {
+            "default": 0,
+            "description": "mm",
+            "maximum": 100,
+            "minimum": 0,
+            "title": "Padding",
+            "type": "number"
+          },
+          "invert": {
+            "default": false,
+            "description": "White on black",
+            "title": "Invert",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "x",
+          "y",
+          "w",
+          "h",
+          "type"
+        ],
+        "title": "TextElement",
+        "type": "object"
+      },
+      "LabelDesignIn": {
+        "description": "A label template designed in the label editor.",
+        "properties": {
+          "page_width_mm": {
+            "exclusiveMinimum": 0,
+            "maximum": 1000,
+            "title": "Page Width Mm",
+            "type": "number"
+          },
+          "page_height_mm": {
+            "exclusiveMinimum": 0,
+            "maximum": 1000,
+            "title": "Page Height Mm",
+            "type": "number"
+          },
+          "label_width_mm": {
+            "exclusiveMinimum": 0,
+            "maximum": 1000,
+            "title": "Label Width Mm",
+            "type": "number"
+          },
+          "label_height_mm": {
+            "exclusiveMinimum": 0,
+            "maximum": 1000,
+            "title": "Label Height Mm",
+            "type": "number"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/Layout"
+          }
+        },
+        "required": [
+          "page_width_mm",
+          "page_height_mm",
+          "label_width_mm",
+          "label_height_mm",
+          "name",
+          "layout"
+        ],
+        "title": "LabelDesignIn",
         "type": "object"
       },
       "LabelPreviewOut": {
@@ -2837,6 +3556,12 @@
             },
             "title": "Locations",
             "type": "array"
+          },
+          "single": {
+            "default": false,
+            "description": "Just the first label, on its own, instead of page 1",
+            "title": "Single",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2846,7 +3571,7 @@
         "type": "object"
       },
       "LabelTemplateIn": {
-        "description": "A label template's definition, as in LabelTemplate, without saving it. Sizes are rounded to 0.1 mm.",
+        "description": "A label template's definition, as in LabelTemplate, without saving it.\n\nEither `html` (and `css`), or a `layout` from the label editor, from which they are generated.",
         "properties": {
           "page_width_mm": {
             "exclusiveMinimum": 0,
@@ -2873,6 +3598,7 @@
             "type": "number"
           },
           "html": {
+            "default": "",
             "description": "Django template rendered once per label",
             "maxLength": 100000,
             "title": "Html",
@@ -2883,14 +3609,24 @@
             "maxLength": 100000,
             "title": "Css",
             "type": "string"
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Layout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A design from the label editor; html and css are then ignored"
           }
         },
         "required": [
           "page_width_mm",
           "page_height_mm",
           "label_width_mm",
-          "label_height_mm",
-          "html"
+          "label_height_mm"
         ],
         "title": "LabelTemplateIn",
         "type": "object"

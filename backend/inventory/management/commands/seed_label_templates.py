@@ -136,6 +136,11 @@ class Command(BaseCommand):
 
     def handle(self, *args, reset=False, **options):
         for slug, name, pw, ph, lw, lh, html, css in TEMPLATES:
+            existing = LabelTemplate.objects.filter(slug=slug).first()
+            if existing is not None and existing.layout is not None:
+                # A design from the label editor that happens to have this slug: never the seed's to change.
+                self.stdout.write(f"skipped {slug} (a design from the label editor)")
+                continue
             defaults = dict(
                 name=name,
                 page_width_mm=pw,

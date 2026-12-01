@@ -174,7 +174,18 @@ def render_label_pdf(template: LabelTemplate, labels: list[Label], used: list[di
     # have to exist where labels are actually rendered.
     from weasyprint import HTML
 
-    return HTML(string=render_label_html(template, labels, used)).write_pdf()
+    return HTML(string=render_label_html(template, labels, used), url_fetcher=label_url_fetcher()).write_pdf()
+
+
+def label_url_fetcher():
+    """What WeasyPrint may load while rendering labels: data: URIs (the QR code) and nothing else.
+
+    A template is HTML and CSS, so without this it could read files on the server (file:) or make
+    it fetch addresses on the network (http:). A refused URL is skipped with a warning.
+    """
+    from weasyprint.urls import URLFetcher
+
+    return URLFetcher(allowed_protocols={"data"}, allow_redirects=False)
 
 
 # ---------------------------------------------------------------- preview
@@ -225,14 +236,31 @@ def _is_grey(image) -> bool:
     return ImageChops.difference(r, g).getbbox() is None and ImageChops.difference(g, b).getbbox() is None
 
 
-def render_label_preview(template: LabelTemplate, labels: list[Label]) -> LabelPreview:
+# A single label is shown larger (the label editor's canvas), so it gets more pixels.
+SINGLE_PREVIEW_MAX_PX = 1600
+
+
+def render_label_preview(template: LabelTemplate, labels: list[Label], single: bool = False) -> LabelPreview:
     """The first page of the label PDF, rendered exactly as the PDF is (same HTML, CSS and tiling).
 
     Only the labels on the first page are rendered: page one of the PDF of all of them is the same.
     Nothing is recorded as printed. `template` need not be saved, so an edited one can be previewed.
+    With `single`, just the first label, on a page of its own exactly the label's size.
     """
     if not labels:
         raise ValueError("no labels to preview")
+    if single:
+        alone = LabelTemplate(
+            name=template.name,
+            page_width_mm=template.label_width_mm,
+            page_height_mm=template.label_height_mm,
+            label_width_mm=template.label_width_mm,
+            label_height_mm=template.label_height_mm,
+            html=template.html,
+            css=template.css,
+        )
+        png, width, height = first_page_png(render_label_pdf(alone, labels[:1]), SINGLE_PREVIEW_MAX_PX)
+        return LabelPreview(png, width, height, pages=1, labels=1)
     per_page = template.per_page
     pdf = render_label_pdf(template, labels[:per_page])
     png, width, height = first_page_png(pdf)

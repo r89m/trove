@@ -64,9 +64,20 @@ class BoxAdmin(admin.ModelAdmin):
 
 @admin.register(LabelTemplate)
 class LabelTemplateAdmin(admin.ModelAdmin):
-    list_display = ("name", "slug", "page_width_mm", "page_height_mm", "label_width_mm", "label_height_mm")
+    list_display = (
+        "name", "slug", "page_width_mm", "page_height_mm", "label_width_mm", "label_height_mm", "designed"
+    )
     prepopulated_fields = {"slug": ("name",)}
-    readonly_fields = ("updated_at",)
+
+    @admin.display(boolean=True, description="Designed in the app")
+    def designed(self, obj):
+        return obj.layout is not None
+
+    def get_readonly_fields(self, request, obj=None):
+        # A design's HTML and CSS are generated from its layout on every save.
+        if obj is not None and obj.layout is not None:
+            return ("updated_at", "html", "css")
+        return ("updated_at",)
 
 
 @admin.register(ShareLink)

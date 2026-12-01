@@ -57,6 +57,16 @@ export type { DeleteShare$Params as DeleteShare$Params } from './fn/shares/delet
 export { deleteShare as deleteShare } from './fn/shares/delete-share';
 export type { ListLabelTemplates$Params as ListLabelTemplates$Params } from './fn/labels/list-label-templates';
 export { listLabelTemplates as listLabelTemplates } from './fn/labels/list-label-templates';
+export type { CreateLabelDesign$Params as CreateLabelDesign$Params } from './fn/labels/create-label-design';
+export { createLabelDesign as createLabelDesign } from './fn/labels/create-label-design';
+export type { GetLabelTemplate$Params as GetLabelTemplate$Params } from './fn/labels/get-label-template';
+export { getLabelTemplate as getLabelTemplate } from './fn/labels/get-label-template';
+export type { UpdateLabelDesign$Params as UpdateLabelDesign$Params } from './fn/labels/update-label-design';
+export { updateLabelDesign as updateLabelDesign } from './fn/labels/update-label-design';
+export type { DeleteLabelDesign$Params as DeleteLabelDesign$Params } from './fn/labels/delete-label-design';
+export { deleteLabelDesign as deleteLabelDesign } from './fn/labels/delete-label-design';
+export type { DuplicateLabelDesign$Params as DuplicateLabelDesign$Params } from './fn/labels/duplicate-label-design';
+export { duplicateLabelDesign as duplicateLabelDesign } from './fn/labels/duplicate-label-design';
 export type { PreviewLabels$Params as PreviewLabels$Params } from './fn/labels/preview-labels';
 export { previewLabels as previewLabels } from './fn/labels/preview-labels';
 export type { PreviewLabelTemplate$Params as PreviewLabelTemplate$Params } from './fn/labels/preview-label-template';

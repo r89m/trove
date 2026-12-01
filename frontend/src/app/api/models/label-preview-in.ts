@@ -13,5 +13,10 @@ export interface LabelPreviewIn {
    * Location codes, after the boxes, in order
    */
   locations?: Array<string>;
+
+  /**
+   * Just the first label, on its own, instead of page 1
+   */
+  single?: boolean;
   template: LabelTemplateIn;
 }

@@ -16,6 +16,7 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.template import TemplateSyntaxError
 from django.utils import timezone
+from django.utils.text import slugify
 from django.views.decorators.csrf import ensure_csrf_cookie
 from ninja import Field, File, NinjaAPI, Query, Schema, UploadedFile
 from ninja.decorators import decorate_view
@@ -23,6 +24,7 @@ from ninja.errors import HttpError
 from ninja.security import django_auth
 from PIL import Image, ImageOps
 
+from .label_layout import Layout, render_layout
 from .labels import label_for, label_status, record_prints, render_label_pdf, render_label_preview
 from .models import (
     MAX_GRID_COLUMNS,
@@ -66,6 +68,7 @@ class SessionOut(Schema):
     username: str
     is_staff: bool
     needs_setup: bool
+    can_edit_label_templates: bool = Field(description="May design label templates and preview unsaved ones")
 
 
 class CredentialsIn(Schema):
@@ -435,21 +438,31 @@ MAX_TEMPLATE_MM = 1000
 MAX_TEMPLATE_SOURCE = 100_000
 
 
-class LabelTemplateIn(Schema):
-    """A label template's definition, as in LabelTemplate, without saving it. Sizes are rounded to 0.1 mm."""
+class LabelSizesIn(Schema):
+    """Sizes in mm, rounded to 0.1 mm."""
 
-    page_width_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM)
-    page_height_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM)
-    label_width_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM)
-    label_height_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM)
-    html: str = Field(max_length=MAX_TEMPLATE_SOURCE, description="Django template rendered once per label")
+    page_width_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM, allow_inf_nan=False)
+    page_height_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM, allow_inf_nan=False)
+    label_width_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM, allow_inf_nan=False)
+    label_height_mm: float = Field(gt=0, le=MAX_TEMPLATE_MM, allow_inf_nan=False)
+
+
+class LabelTemplateIn(LabelSizesIn):
+    """A label template's definition, as in LabelTemplate, without saving it.
+
+    Either `html` (and `css`), or a `layout` from the label editor, from which they are generated.
+    """
+
+    html: str = Field("", max_length=MAX_TEMPLATE_SOURCE, description="Django template rendered once per label")
     css: str = Field("", max_length=MAX_TEMPLATE_SOURCE)
+    layout: Layout | None = Field(None, description="A design from the label editor; html and css are then ignored")
 
 
 class LabelPreviewIn(Schema):
     template: LabelTemplateIn
     codes: list[str] = Field([], description="Box codes, in order")
     locations: list[str] = Field([], description="Location codes, after the boxes, in order")
+    single: bool = Field(False, description="Just the first label, on its own, instead of page 1")
 
 
 class LabelTemplateOut(Schema):
@@ -460,6 +473,25 @@ class LabelTemplateOut(Schema):
     label_width_mm: float
     label_height_mm: float
     per_page: int
+    has_layout: bool = Field(description="Designed in the label editor; otherwise hand-written (edited in admin)")
+    default_for: int = Field(description="How many locations have it as their default label template")
+
+    @staticmethod
+    def resolve_default_for(obj) -> int:
+        n = getattr(obj, "default_for", None)
+        return n if n is not None else Location.objects.filter(default_label_template=obj).count()
+
+
+class LabelTemplateDetail(LabelTemplateOut):
+    layout: Layout | None = Field(description="The design, for a template made in the label editor")
+    updated_at: datetime = Field(description="When what it prints last changed")
+
+
+class LabelDesignIn(LabelSizesIn):
+    """A label template designed in the label editor."""
+
+    name: str = Field(min_length=1, max_length=100)
+    layout: Layout
 
 
 # ---------------------------------------------------------------- auth
@@ -472,6 +504,7 @@ def _session(request) -> dict:
         "username": user.get_username() if user.is_authenticated else "",
         "is_staff": bool(user.is_staff),
         "needs_setup": not get_user_model().objects.exists(),
+        "can_edit_label_templates": user.is_authenticated and can_edit_label_templates(user),
     }
 
 
@@ -958,7 +991,112 @@ def delete_share(request, share_id: int):
 
 @api.get("/label-templates", response=list[LabelTemplateOut], tags=["labels"])
 def list_label_templates(request):
-    return LabelTemplate.objects.all()
+    return _templates()
+
+
+def _templates():
+    counts = Counter(
+        Location.objects.filter(default_label_template__isnull=False).values_list("default_label_template_id", flat=True)
+    )
+    templates = list(LabelTemplate.objects.all())
+    for t in templates:
+        t.default_for = counts[t.pk]
+    return templates
+
+
+def _require_template_editor(request) -> None:
+    if not can_edit_label_templates(request.user):
+        raise HttpError(403, "Only those who can edit label templates can do that")
+
+
+def _design(slug: str) -> LabelTemplate:
+    """A template made in the label editor; a hand-written one cannot be changed here."""
+    template = get_object_or_404(LabelTemplate, slug=slug)
+    if template.layout is None:
+        raise HttpError(
+            409, f"“{template.name}” is written by hand in HTML, so it can only be changed in Admin"
+        )
+    return template
+
+
+def _unique_slug(name: str) -> str:
+    from .management.commands.seed_label_templates import TEMPLATES
+
+    # Never a built-in's slug, even one deleted since: seeding would bring it back on top of this one.
+    reserved = {t[0] for t in TEMPLATES}
+    base = slugify(name)[:40].strip("-") or "label"
+    slug, n = base, 1
+    while slug in reserved or LabelTemplate.objects.filter(slug=slug).exists():
+        n += 1
+        slug = f"{base}-{n}"
+    return slug
+
+
+def _apply_design(template: LabelTemplate, data: LabelDesignIn) -> LabelTemplate:
+    name = data.name.strip()
+    if not name:
+        raise HttpError(400, "Give the design a name")
+    template.name = name
+    template.page_width_mm = _mm(data.page_width_mm)
+    template.page_height_mm = _mm(data.page_height_mm)
+    template.label_width_mm = _mm(data.label_width_mm)
+    template.label_height_mm = _mm(data.label_height_mm)
+    if template.label_width_mm > template.page_width_mm or template.label_height_mm > template.page_height_mm:
+        raise HttpError(400, "The label is larger than the page: make the page at least as large as one label")
+    template.layout = data.layout.model_dump(mode="json")
+    if template.pk is None:
+        template.slug = _unique_slug(name)
+    template.save()  # generates html and css from the layout
+    template.default_for = Location.objects.filter(default_label_template=template).count()
+    return template
+
+
+@api.get("/label-templates/{slug}", response=LabelTemplateDetail, tags=["labels"])
+def get_label_template(request, slug: str):
+    """One template, with its design when it was made in the label editor."""
+    _require_template_editor(request)
+    return get_object_or_404(LabelTemplate, slug=slug)
+
+
+@api.post("/label-templates", response=LabelTemplateDetail, tags=["labels"])
+def create_label_design(request, data: LabelDesignIn):
+    """A new template designed in the label editor. Its slug comes from the name and never changes."""
+    _require_template_editor(request)
+    with transaction.atomic():
+        return _apply_design(LabelTemplate(), data)
+
+
+@api.put("/label-templates/{slug}", response=LabelTemplateDetail, tags=["labels"])
+def update_label_design(request, slug: str, data: LabelDesignIn):
+    """Replace a designed template's name, sizes and layout. Hand-written templates are refused (409)."""
+    _require_template_editor(request)
+    with transaction.atomic():
+        return _apply_design(_design(slug), data)
+
+
+@api.post("/label-templates/{slug}/duplicate", response=LabelTemplateDetail, tags=["labels"])
+def duplicate_label_design(request, slug: str):
+    """A copy of a designed template, named "Copy of ..."."""
+    _require_template_editor(request)
+    source = _design(slug)
+    data = LabelDesignIn(
+        name=f"Copy of {source.name}"[:100],
+        page_width_mm=float(source.page_width_mm),
+        page_height_mm=float(source.page_height_mm),
+        label_width_mm=float(source.label_width_mm),
+        label_height_mm=float(source.label_height_mm),
+        layout=Layout.model_validate(source.layout),
+    )
+    with transaction.atomic():
+        return _apply_design(LabelTemplate(), data)
+
+
+@api.delete("/label-templates/{slug}", response={204: None}, tags=["labels"])
+def delete_label_design(request, slug: str):
+    """Delete a designed template. Locations using it as their default go back to inheriting one."""
+    _require_template_editor(request)
+    _design(slug).delete()
+    return 204, None
 
 
 def _things_to_label(codes: list[str], locations: list[str]) -> list:
@@ -997,11 +1135,11 @@ def labels_pdf(
     return response
 
 
-def _preview(template: LabelTemplate, codes: list[str], locations: list[str]) -> dict:
+def _preview(template: LabelTemplate, codes: list[str], locations: list[str], single: bool = False) -> dict:
     """The first page of the PDF labels.pdf would serve, without recording anything as printed."""
     labels = [label_for(t) for t in _things_to_label(codes, locations)]
     try:
-        preview = render_label_preview(template, labels)
+        preview = render_label_preview(template, labels, single=single)
     except TemplateSyntaxError as e:
         raise HttpError(400, f"The template has an error: {e}")
     except Exception as e:  # a broken template or stylesheet can fail in many ways; say so instead of a 500
@@ -1013,8 +1151,8 @@ def _preview(template: LabelTemplate, codes: list[str], locations: list[str]) ->
         "height_px": preview.height_px,
         "pages": preview.pages,
         "labels": preview.labels,
-        "page_width_mm": template.page_width_mm,
-        "page_height_mm": template.page_height_mm,
+        "page_width_mm": template.label_width_mm if single else template.page_width_mm,
+        "page_height_mm": template.label_height_mm if single else template.page_height_mm,
     }
 
 
@@ -1043,22 +1181,26 @@ def can_edit_label_templates(user) -> bool:
 def preview_label_template(request, data: LabelPreviewIn):
     """Page 1 of the label PDF with a template given inline (not saved), e.g. one being edited.
 
-    Only for those allowed to edit templates in admin, since the template is code run on the server.
-    Records nothing as printed.
+    Give html and css, or a layout from the label editor. With `single`, the picture is just the
+    first label. Only for those allowed to edit templates in admin, since the template is code run
+    on the server. Records nothing as printed.
     """
     if not can_edit_label_templates(request.user):
         raise HttpError(403, "Only those who can edit label templates can preview one")
     t = data.template
+    html, css = t.html, t.css
+    if t.layout is not None:
+        _, html, css = render_layout(t.layout)
     template = LabelTemplate(
         name="Preview",
         page_width_mm=_mm(t.page_width_mm),
         page_height_mm=_mm(t.page_height_mm),
         label_width_mm=_mm(t.label_width_mm),
         label_height_mm=_mm(t.label_height_mm),
-        html=t.html,
-        css=t.css,
+        html=html,
+        css=css,
     )
-    return _preview(template, data.codes, data.locations)
+    return _preview(template, data.codes, data.locations, single=data.single)
 
 
 @api.get("/label-status", response=list[LabelToPrintOut], tags=["labels"])

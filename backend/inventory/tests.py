@@ -9,6 +9,8 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
+from unittest import skipUnless
+
 from django.test import Client, TestCase, TransactionTestCase, override_settings
 from PIL import Image
 
@@ -1572,3 +1574,340 @@ class FirstPagePngTests(TestCase):
         self.assertAlmostEqual(height, 400, delta=1)  # PDFium rounds the page up to whole pixels
         image = Image.open(BytesIO(png))
         self.assertEqual((image.size, image.mode, image.getpixel((5, 5))), ((width, height), "L", 255))
+
+
+def _weasyprint_available() -> bool:
+    try:
+        import weasyprint  # noqa: F401
+    except OSError:  # Pango missing (see the README)
+        return False
+    return True
+
+
+def text_el(id="t", text="{name}", **style):
+    return {"id": id, "type": "text", "x": 5, "y": 5, "w": 40, "h": 10, "text": text, **style}
+
+
+def design(name="My design", elements=None, **sizes):
+    return {
+        "name": name, "page_width_mm": 100, "page_height_mm": 150, "label_width_mm": 100, "label_height_mm": 50,
+        "layout": {"elements": elements if elements is not None else [text_el()]}, **sizes,
+    }
+
+
+class LabelLayoutTests(TestCase):
+    """Designs from the label editor become a template's html and css, safely."""
+
+    def setUp(self):
+        self.unit = Location.objects.create(name="Tool unit", kind="unit", grid_columns=3, grid_rows=3)
+        self.box = Box.objects.create(name="Fuses <b>&", description="Glass", location=self.unit, position=4)
+        self.loose = Box.objects.create(name="Loose")
+
+    def template(self, elements):
+        return LabelTemplate.objects.create(
+            slug="d", name="D", page_width_mm=100, page_height_mm=150, label_width_mm=100, label_height_mm=50,
+            html="", layout={"elements": elements},
+        )
+
+    def html(self, template, box=None):
+        return render_label_html(template, [box_label(box or self.box)])
+
+    def test_placeholders_print_the_fields_escaped(self):
+        t = self.template([text_el(text="{name} in {position_text}: {nope}")])
+        html = self.html(t)
+        self.assertIn("Fuses &lt;b&gt;&amp; in Slot A2 in Tool unit: &#123;nope&#125;", html)
+
+    def test_fixed_text_never_reaches_the_template_language(self):
+        hostile = '{{ url }} {% include "x" %} {# c #} {{ {name} }} </div><script>alert(1)</script> {%  load static %}'
+        t = self.template([text_el(text=hostile)])
+        self.assertNotIn("{{ url", t.html)
+        self.assertNotIn("{%", t.html)  # no tags at all: nothing is hidden when empty
+        self.assertNotIn("{#", t.html)
+        html = self.html(t)  # renders: an {% include %} or {% load %} that ran would raise here
+        self.assertNotIn(self.box.url, html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;/div&gt;&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertIn("&#123;&#123; url &#125;&#125; &#123;% include &quot;x&quot; %&#125;", html)
+        # A placeholder inside braces still prints the field, with literal braces around it.
+        self.assertIn("&#123;&#123; Fuses &lt;b&gt;&amp; &#125;&#125;", html)
+
+    def test_hide_when_empty(self):
+        t = self.template([
+            text_el("p", "{position}", hide_when_empty="position"),
+            text_el("n", "Name: {name}"),
+        ])
+        self.assertIn(">A2<", self.html(t))
+        loose = self.html(t, self.loose)
+        self.assertNotIn("el0", loose.split("</style>")[1])
+        self.assertIn("Name: Loose", loose)
+
+    def test_positions_sizes_and_styles(self):
+        t = self.template([
+            {"id": "q", "type": "qr", "x": 1.04, "y": 2.06, "w": 30, "h": 40},
+            text_el(font_size=12.34, bold=True, align="center", valign="middle", wrap=False, mono=True,
+                    border=0.6, radius=2, padding=1, invert=True, letter_spacing=2, uppercase=True, italic=True),
+            {"id": "b", "type": "box", "x": 0, "y": 20, "w": 100, "h": 0.3, "border": 0, "fill": True},
+        ])
+        self.assertEqual(t.layout["elements"][0]["x"], 1.0)  # stored to 0.1 mm
+        self.assertEqual(t.layout["elements"][0]["y"], 2.1)
+        css = t.css
+        self.assertIn(".el0 { left: 1mm; top: 2.1mm; width: 30mm; height: 40mm; }", css)
+        # The QR is the largest square that fits, centred.
+        self.assertIn(".el0 img { position: absolute; display: block; left: 0mm; top: 5mm; width: 30mm; height: 30mm; }", css)
+        for rule in ["font-size: 12.3pt", "font-weight: bold", "text-align: center", "justify-content: center",
+                     "border: 0.6mm solid #000", "border-radius: 2mm", "padding: 1mm", "background: #000; color: #fff",
+                     '"DejaVu Sans Mono"', "letter-spacing: 2pt", "text-transform: uppercase", "font-style: italic"]:
+            self.assertIn(rule, css)
+        self.assertIn(".el1 > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }", css)
+        self.assertIn(".el2 { left: 0mm; top: 20mm; width: 100mm; height: 0.3mm; background: #000; }", css)
+        self.assertIn('<img src="data:image/svg+xml', self.html(t))
+
+    def test_edits_regenerate_and_count_as_changing_the_template(self):
+        t = self.template([text_el()])
+        before = t.updated_at
+        t.name = "Renamed"
+        t.save()
+        self.assertEqual(t.updated_at, before)
+        t.layout["elements"][0]["font_size"] = 20
+        t.save()
+        self.assertIn("font-size: 20pt", t.css)
+        self.assertGreater(t.updated_at, before)
+
+    def test_invalid_layouts(self):
+        from pydantic import ValidationError as LayoutError
+
+        from .label_layout import render_layout
+
+        bad = [
+            [{"id": "x", "type": "image", "x": 0, "y": 0, "w": 1, "h": 1}],
+            [text_el(w=0)],
+            [text_el(x=-1)],
+            [text_el(x=float("nan"))],
+            [text_el(y=float("inf"))],
+            [text_el(x=1001)],
+            [text_el(text="x" * 501)],
+            [text_el(font_size=500)],
+            [text_el(hide_when_empty="url")],
+            [text_el(colour="red")],
+            [text_el(id="a b")],
+            [text_el("a"), text_el("a")],
+            [text_el(str(i)) for i in range(101)],
+        ]
+        for elements in bad:
+            with self.subTest(elements=str(elements)[:80]), self.assertRaises(LayoutError):
+                render_layout({"elements": elements})
+        t = LabelTemplate(slug="x", name="x", page_width_mm=1, page_height_mm=1, label_width_mm=1, label_height_mm=1,
+                          html="", layout={"elements": [text_el(w=0)]})
+        with self.assertRaises(ValidationError):
+            t.clean()
+
+    def test_seeding_never_touches_a_design(self):
+        call_command("seed_label_templates", stdout=StringIO())
+        LabelTemplate.objects.filter(slug="100x150-full").update(layout={"elements": []}, html="", css="")
+        call_command("seed_label_templates", "--reset", stdout=StringIO())
+        full = LabelTemplate.objects.get(slug="100x150-full")
+        self.assertEqual((full.layout, full.html), ({"elements": []}, ""))
+        self.assertNotEqual(LabelTemplate.objects.get(slug="100x150-3up").html, "")
+
+
+class LabelDesignApiTests(TestCase):
+    def setUp(self):
+        call_command("seed_label_templates", stdout=StringIO())
+        User = get_user_model()
+        self.admin = User.objects.create_superuser("root", password="correct horse battery")
+        self.client = Client()
+        self.client.force_login(self.admin)
+        self.plain = Client()
+        self.plain.force_login(User.objects.create_user("sam", password="correct horse battery"))
+        self.unit = Location.objects.create(name="Tool unit", kind="unit", grid_columns=3, grid_rows=3)
+        self.box = Box.objects.create(name="Fuses", description="Glass", location=self.unit, position=4)
+
+    def create(self, **kw):
+        r = post(self.client, "/api/label-templates", design(**kw))
+        self.assertEqual(r.status_code, 200, r.content)
+        return r.json()
+
+    def test_session_says_who_may_design(self):
+        self.assertTrue(self.client.get("/api/auth/session").json()["can_edit_label_templates"])
+        self.assertFalse(self.plain.get("/api/auth/session").json()["can_edit_label_templates"])
+        self.assertFalse(Client().get("/api/auth/session").json()["can_edit_label_templates"])
+
+    def test_create_read_update_duplicate_delete(self):
+        made = self.create(name="Drawer labels!")
+        self.assertEqual((made["slug"], made["has_layout"], made["per_page"]), ("drawer-labels", True, 3))
+        self.assertEqual(made["layout"]["elements"][0]["font_size"], 10)  # defaults filled in
+        again = self.create(name="Drawer labels")
+        self.assertEqual(again["slug"], "drawer-labels-2")
+        # A built-in's slug is never taken, even once that built-in is gone.
+        LabelTemplate.objects.filter(slug="100x150-full").delete()
+        self.assertEqual(self.create(name="100x150 full")["slug"], "100x150-full-2")
+
+        got = self.client.get("/api/label-templates/drawer-labels").json()
+        self.assertEqual(got["layout"], made["layout"])
+        listed = {t["slug"]: t for t in self.client.get("/api/label-templates").json()}
+        self.assertTrue(listed["drawer-labels"]["has_layout"])
+        self.assertFalse(listed["100x150-3up"]["has_layout"])
+
+        body = design(name="Renamed", elements=[text_el(text="{code}", bold=True)], label_height_mm=75)
+        r = put(self.client, "/api/label-templates/drawer-labels", body)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((r.json()["slug"], r.json()["name"], r.json()["per_page"]), ("drawer-labels", "Renamed", 2))
+        stored = LabelTemplate.objects.get(slug="drawer-labels")
+        self.assertIn("{{ code }}", stored.html)
+        self.assertIn("font-weight: bold", stored.css)
+
+        copy = post(self.client, "/api/label-templates/drawer-labels/duplicate").json()
+        self.assertEqual((copy["slug"], copy["name"], copy["layout"]), ("copy-of-renamed", "Copy of Renamed", r.json()["layout"]))
+
+        self.unit.default_label_template = stored
+        self.unit.save()
+        self.assertEqual(self.client.get("/api/label-templates/drawer-labels").json()["default_for"], 1)
+        listed = {t["slug"]: t for t in self.client.get("/api/label-templates").json()}
+        self.assertEqual((listed["drawer-labels"]["default_for"], listed["copy-of-renamed"]["default_for"]), (1, 0))
+        self.assertEqual(self.client.delete("/api/label-templates/drawer-labels").status_code, 204)
+        self.unit.refresh_from_db()
+        self.assertIsNone(self.unit.default_label_template)
+
+    def test_hand_written_templates_are_left_to_admin(self):
+        for r in [
+            put(self.client, "/api/label-templates/100x150-3up", design()),
+            post(self.client, "/api/label-templates/100x150-3up/duplicate"),
+            self.client.delete("/api/label-templates/100x150-3up"),
+        ]:
+            self.assertEqual(r.status_code, 409)
+            self.assertIn("Admin", r.json()["detail"])
+        self.assertTrue(LabelTemplate.objects.filter(slug="100x150-3up", layout__isnull=True).exists())
+        self.assertIsNone(self.client.get("/api/label-templates/100x150-3up").json()["layout"])
+
+    def test_only_template_editors_may_write_or_read_designs(self):
+        slug = self.create()["slug"]
+        for r in [
+            post(self.plain, "/api/label-templates", design()),
+            put(self.plain, f"/api/label-templates/{slug}", design()),
+            post(self.plain, f"/api/label-templates/{slug}/duplicate"),
+            self.plain.delete(f"/api/label-templates/{slug}"),
+            self.plain.get(f"/api/label-templates/{slug}"),
+        ]:
+            self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.plain.get("/api/label-templates").status_code, 200)
+        self.assertEqual(post(Client(), "/api/label-templates", design()).status_code, 401)
+        self.assertEqual(LabelTemplate.objects.filter(layout__isnull=False).count(), 1)
+
+    def test_checks(self):
+        self.assertEqual(post(self.client, "/api/label-templates", design(name="  ")).status_code, 400)
+        r = post(self.client, "/api/label-templates", design(label_width_mm=120))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("larger than the page", r.json()["detail"])
+        r = post(self.client, "/api/label-templates", design(elements=[text_el(font_size=999)]))
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(r.json()["detail"][0]["loc"][-3:], [0, "text", "font_size"])
+        self.assertEqual(post(self.client, "/api/label-templates", design(elements=[{"id": "a", "type": "x"}])).status_code, 422)
+        self.assertEqual(put(self.client, "/api/label-templates/nope", design()).status_code, 404)
+        self.assertFalse(LabelTemplate.objects.filter(layout__isnull=False).exists())
+
+    def test_printing_a_design_records_what_it_reads_and_edits_flag_it(self):
+        slug = self.create(elements=[
+            {"id": "q", "type": "qr", "x": 0, "y": 0, "w": 30, "h": 30},
+            text_el("n", "{name}"),
+            text_el("p", "{position} in {position_in}", hide_when_empty="behind"),
+        ])["slug"]
+        with mock.patch("inventory.api.render_label_pdf", side_effect=fake_label_pdf):
+            self.assertEqual(self.client.get(f"/api/labels.pdf?template={slug}&codes={self.box.code}").status_code, 200)
+        # Nothing is behind, so the hidden text's fields were never read; its test was.
+        self.assertEqual(self.box.label_print.fields, {"url": self.box.url, "name": "Fuses", "behind": ""})
+        status = lambda: self.client.get(f"/api/boxes/{self.box.code}").json()["label_status"]
+        self.assertEqual(status()["state"], "current")
+        patch(self.client, f"/api/boxes/{self.box.code}", {"description": "Ceramic"})  # not on this design
+        self.assertEqual(status()["state"], "current")
+        r = put(self.client, f"/api/label-templates/{slug}", design(name="New name", elements=self.box.label_print.template.layout["elements"]))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(status()["state"], "current")  # a rename prints nothing different
+        layout = LabelTemplate.objects.get(slug=slug).layout
+        layout["elements"][1]["x"] = 6
+        put(self.client, f"/api/label-templates/{slug}", design(elements=layout["elements"]))
+        self.assertEqual((status()["state"], status()["template_changed"]), ("outdated", True))
+
+    def test_preview_of_a_layout_and_of_one_label(self):
+        boxes = [Box.objects.create(name=f"Box {i}") for i in range(4)]
+        body = {
+            "template": {**{k: v for k, v in design().items() if k != "name"}},
+            "codes": [b.code for b in boxes],
+        }
+        body["template"]["layout"] = {"elements": [text_el(text="<{name}>")]}
+        with mock.patch("inventory.labels.render_label_pdf", side_effect=fake_label_pdf) as render:
+            r = post(self.client, "/api/labels/preview", body)
+            self.assertEqual(r.status_code, 200, r.content)
+            self.assertEqual((r.json()["pages"], r.json()["page_height_mm"]), (2, 150))
+            template, labels = render.call_args.args
+            self.assertIn("&lt;{{ name }}&gt;", template.html)
+            self.assertEqual(len(labels), 3)
+
+            r = post(self.client, "/api/labels/preview", {**body, "single": True})
+            data = r.json()
+            self.assertEqual((data["pages"], data["labels"], data["page_width_mm"], data["page_height_mm"]), (1, 1, 100, 50))
+            self.assertAlmostEqual(data["width_px"] / data["height_px"], 2, places=1)
+            self.assertEqual(max(data["width_px"], data["height_px"]), 1600)
+            template, labels = render.call_args.args
+            self.assertEqual((template.page_width_mm, template.page_height_mm, template.per_page), (100, 50, 1))
+            self.assertEqual([l.name for l in labels], ["Box 0"])
+
+            body["template"]["layout"] = {"elements": [text_el(w=-3)]}
+            self.assertEqual(post(self.client, "/api/labels/preview", body).status_code, 422)
+            self.assertEqual(post(self.plain, "/api/labels/preview", {**body, "single": True}).status_code, 422)
+            body["template"]["layout"] = {"elements": []}
+            self.assertEqual(post(self.plain, "/api/labels/preview", body).status_code, 403)
+
+
+@skipUnless(_weasyprint_available(), "WeasyPrint needs Pango")
+class LabelRenderingSafetyTests(TestCase):
+    """Rendering labels only ever loads data: URIs, whatever the template asks for."""
+
+    def template(self, html):
+        return LabelTemplate(slug="t", name="t", page_width_mm=50, page_height_mm=50, label_width_mm=50,
+                             label_height_mm=50, html=html, css="")
+
+    def red_pixels(self, pdf):
+        from .labels import first_page_png
+
+        png, _, _ = first_page_png(pdf, max_px=200)
+        image = Image.open(BytesIO(png)).convert("RGB")
+        return sum(1 for r, g, b in image.getdata() if r > 200 and g < 80 and b < 80)
+
+    def test_files_and_the_network_are_never_fetched(self):
+        from .labels import render_label_pdf
+
+        with tempfile.NamedTemporaryFile(suffix=".png") as f:
+            Image.new("RGB", (50, 50), "red").save(f, "PNG")
+            f.flush()
+            label = box_label(Box.objects.create(name="x"))
+            style = 'style="width:40mm;height:40mm;display:block"'
+            # The same picture as a data: URI does show, so the check below can see one.
+            data = "data:image/png;base64," + base64.b64encode(open(f.name, "rb").read()).decode()
+            self.assertGreater(self.red_pixels(render_label_pdf(self.template(f'<img src="{data}" {style}>'), [label])), 1000)
+            with mock.patch("socket.create_connection", side_effect=AssertionError("network used")) as connect, \
+                 mock.patch("urllib.request.FileHandler.file_open", side_effect=AssertionError("file read")) as file_open:
+                for html in [
+                    f'<img src="file://{f.name}" {style}>',
+                    '<img src="file:///etc/passwd">',
+                    f'<div style="background: url(file://{f.name}); width: 40mm; height: 40mm"></div>',
+                    '<img src="http://127.0.0.1:9/x.png"><link rel="stylesheet" href="https://example.com/x.css">',
+                ]:
+                    with self.subTest(html=html):
+                        self.assertEqual(self.red_pixels(render_label_pdf(self.template(html), [label])), 0)
+                connect.assert_not_called()
+                file_open.assert_not_called()
+
+    def test_built_ins_still_show_their_qr_code(self):
+        from .labels import first_page_png, render_label_pdf
+
+        call_command("seed_label_templates", stdout=StringIO())
+        label = box_label(Box.objects.create(name="x"))
+
+        def dark(template):
+            png, _, _ = first_page_png(render_label_pdf(template, [label]), max_px=300)
+            return sum(1 for v in Image.open(BytesIO(png)).convert("L").getdata() if v < 100)
+
+        for template in LabelTemplate.objects.all():
+            with_qr = dark(template)
+            template.html = template.html.replace("{{ qr }}", "")
+            self.assertGreater(with_qr - dark(template), 500, template.slug)

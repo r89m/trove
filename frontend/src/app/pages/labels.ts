@@ -5,6 +5,7 @@ import { labelsToPrint, listBoxes, listLocations } from '../api/functions';
 import { BoxSummary, LabelToPrintOut, LocationOut } from '../api/models';
 import { LabelPrint, SuggestedTemplate } from '../components/label-print';
 import { reasons } from '../components/label-status';
+import { Session } from '../session';
 
 /** Labels to print in one PDF: one PDF has one page size, so one template. */
 interface PrintGroup {
@@ -17,7 +18,12 @@ interface PrintGroup {
 @Component({
   imports: [LabelPrint, RouterLink],
   template: `
-    <h1>Print labels</h1>
+    <div class="title">
+      <h1>Print labels</h1>
+      @if (session.state()?.can_edit_label_templates) {
+        <a routerLink="/labels/templates">Label designs</a>
+      }
+    </div>
 
     @if (loaded()) {
       @if (outdated().length || never().length) {
@@ -134,6 +140,7 @@ interface PrintGroup {
     </div>
   `,
   styles: `
+    .title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
     h2 { margin: 0; }
     details > summary { cursor: pointer; padding: 6px 0; }
     .need { display: flex; gap: 8px; align-items: flex-start; }
@@ -147,6 +154,7 @@ interface PrintGroup {
 })
 export class LabelsPage {
   private api = inject(Api);
+  protected session = inject(Session);
   private printer = viewChild.required<LabelPrint>('main');
   protected boxes = signal<BoxSummary[]>([]);
   protected locations = signal<LocationOut[]>([]);

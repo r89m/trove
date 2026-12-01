@@ -9,5 +9,17 @@ export const routes: Routes = [
   { path: 'box/:code', canActivate: [loggedIn], loadComponent: () => import('./pages/box').then((m) => m.BoxPage) },
   { path: 'locations', canActivate: [loggedIn], loadComponent: () => import('./pages/locations').then((m) => m.LocationsPage) },
   { path: 'labels', canActivate: [loggedIn], loadComponent: () => import('./pages/labels').then((m) => m.LabelsPage) },
+  {
+    path: 'labels/templates',
+    canActivate: [loggedIn],
+    loadComponent: () => import('./pages/label-templates').then((m) => m.LabelTemplatesPage),
+  },
+  {
+    path: 'labels/templates/:slug',
+    canActivate: [loggedIn],
+    canDeactivate: [(page: { canLeave?: () => boolean }) => page.canLeave?.() ?? true],
+    data: { wide: true },
+    loadComponent: () => import('./pages/label-editor').then((m) => m.LabelEditorPage),
+  },
   { path: '**', redirectTo: '' },
 ];

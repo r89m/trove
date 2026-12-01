@@ -212,6 +212,36 @@ the default (it can still be changed); the PDF always uses the template chosen, 
 `manage.py seed_label_templates --reset` restores the built-in templates,
 discarding any edits made to them. Without `--reset`, existing templates are never
 changed, so an upgrade that improves the built-ins does not reach a database that already has them.
+Neither ever touches a design made in the label editor.
+
+Rendering a label loads nothing but `data:` URIs (the QR code is one): a template cannot read files on the
+server or fetch anything from the network; such an image or stylesheet is simply left out.
+
+### Designing labels
+
+**Print labels › Label designs** (for staff who may change label templates in admin; on a screen at least
+900 px wide) lists every template and opens the label editor. A new design starts from a stock (100×150 one
+label, three strips, six squares, or two 150×50 strips) with a starter layout of QR code, name,
+description, slot badge, location and code. Elements are placed in millimetres from the label's top-left:
+QR code, text, and lines or boxes. Text can hold fields in braces — `{name}`, `{description}`, `{code}`,
+`{location}`, `{position}`, `{position_in}`, `{position_text}`, `{behind}` — and has a size, line height,
+letter spacing, bold, italic, capitals, monospace, alignment (across and down), wrap (else one line ending
+in "…"), border, corner radius, padding and white-on-black. Any element can be hidden when a field is empty,
+e.g. the slot badge when there is no slot. Text that does not fit is cut off at its box: there is no flowing
+layout, so check the preview with long names.
+
+The canvas shows one real label rendered by the server exactly as it prints (the first box or location
+picked above it), with each element outlined to drag, resize with its handles, or nudge with the arrow keys
+(1 mm, Shift 0.1 mm); dragging snaps to 1 mm, Alt moves freely. Delete removes, Ctrl/⌘+D duplicates,
+Ctrl/⌘+Z and Shift+Ctrl/⌘+Z undo and redo, Ctrl/⌘+S saves. The page preview beside it tiles all the picked
+boxes and locations as the PDF would.
+
+A design is stored as its layout (`LabelTemplate.layout`, see `backend/inventory/label_layout.py`), and its
+HTML and CSS are generated from that on every save, so printing, previews and out-of-date tracking treat it
+like any other template; saving a change to what it prints flags labels printed with it. Text typed into a
+design is always printed as written: it cannot use the template language. Hand-written templates (the
+built-ins, and any made in admin) are not editable in the editor; designs cannot be turned into HTML
+templates to edit by hand, or the other way round.
 
 ### Out-of-date labels
 

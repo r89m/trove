@@ -425,6 +425,9 @@ class LabelTemplate(models.Model):
     label_height_mm = models.DecimalField(max_digits=6, decimal_places=1)
     html = models.TextField()
     css = models.TextField(blank=True)
+    # A design made in the app's label editor (see inventory.label_layout); html and css are then
+    # generated from it on every save. None for a template written by hand (the built-ins, admin).
+    layout = models.JSONField(null=True, blank=True)
     # When what it prints last changed (see PRINTED_FIELDS), so labels printed before can be
     # flagged. Set by save() only on a real change: saving it unchanged, renaming it, or seeding
     # the built-ins again on every start leaves it alone.
@@ -438,7 +441,28 @@ class LabelTemplate(models.Model):
     def __str__(self) -> str:
         return self.name
 
+    @property
+    def has_layout(self) -> bool:
+        return self.layout is not None
+
+    def clean(self):
+        if self.layout is not None:
+            from pydantic import ValidationError as LayoutError
+
+            from .label_layout import render_layout
+
+            try:
+                render_layout(self.layout)
+            except LayoutError as e:
+                raise ValidationError({"layout": f"Not a valid layout: {e}"})
+
     def save(self, *args, **kwargs):
+        if self.layout is not None:
+            from .label_layout import render_layout  # imports labels, which imports this module
+
+            self.layout, self.html, self.css = render_layout(self.layout)
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = {*kwargs["update_fields"], "layout", "html", "css"}
         if self.pk is not None:
             old = LabelTemplate.objects.filter(pk=self.pk).values(*self.PRINTED_FIELDS).first()
             if old is not None and any(old[f] != getattr(self, f) for f in self.PRINTED_FIELDS):

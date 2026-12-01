@@ -3,6 +3,11 @@
 
 export interface SessionOut {
   authenticated: boolean;
+
+  /**
+   * May design label templates and preview unsaved ones
+   */
+  can_edit_label_templates: boolean;
   is_staff: boolean;
   needs_setup: boolean;
   username: string;
