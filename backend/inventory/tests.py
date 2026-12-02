@@ -1,9 +1,11 @@
 import base64
+import hashlib
 import json
 import re
 import tempfile
 from io import BytesIO, StringIO
 from unittest import mock
+from urllib.parse import quote
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -13,9 +15,10 @@ from unittest import skipUnless
 
 from django.test import Client, TestCase, TransactionTestCase, override_settings
 from PIL import Image
+from segno import consts as qr_consts
 
-from . import search
-from .labels import box_label, location_label, render_label_html
+from . import qr, search
+from .labels import Label, box_label, label_status, location_label, qr_data_uri, render_label_html
 from .management.commands.seed_label_templates import TEMPLATES
 from .models import (
     Box, Embedding, Item, LabelPrint, LabelTemplate, Location, MoveEvent, Photo, ShareLink, grid_cell, grid_ref, things_behind,
@@ -2018,3 +2021,215 @@ class LabelRenderingSafetyTests(TestCase):
             with_qr = dark(template)
             template.html = template.html.replace("{{ qr }}", "")
             self.assertGreater(with_qr - dark(template), 500, template.slug)
+
+
+def _zxing():
+    try:
+        import zxingcpp
+    except ImportError:  # a dev dependency; the api image does not have it
+        return None
+    return zxingcpp
+
+
+def _qr_image(qr_code, patch=None, fill=0, scale=8):
+    """The code as a picture, from its modules, with the glyph's patch (if any) all light (fill=0) or all dark."""
+    matrix = [list(row) for row in qr_code.matrix]
+    if patch is not None:
+        start, side = patch
+        for r in range(start, start + side):
+            for c in range(start, start + side):
+                matrix[r][c] = fill
+    n, border = len(matrix), 4
+    image = Image.new("L", (n + 2 * border, n + 2 * border), 255)
+    for r, row in enumerate(matrix):
+        for c, v in enumerate(row):
+            if v:
+                image.putpixel((c + border, r + border), 0)
+    return image.resize((image.width * scale, image.height * scale), Image.NEAREST)
+
+
+QR_URLS = [
+    "https://storage.example.com/box/K7M2Q",
+    "https://storage.example.com/location/K7M2Q",
+    "http://192.168.1.50:8088/box/K7M2Q",
+    "http://storage.home.arpa:8088/location/K7M2Q",
+]
+
+
+class QrGlyphTests(TestCase):
+    """A box or a map pin in the middle of the QR code, for templates that ask for one."""
+
+    LABEL = Label(
+        "Fuses", "Glass, 5x20", "K7M2Q", "https://storage.example.com/box/K7M2Q", "Garage",
+        "B2", "Tool unit", "Slot B2 in Tool unit", "Back",
+    )
+
+    def test_without_the_glyph_nothing_changes(self):
+        # Hashes of the output from before the glyph existed: every label printed so far stays the same.
+        sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
+        self.assertEqual(sha(qr_data_uri(QR_URLS[0])), "ca51ffdc18009d4da351548c8434a6acab75b512a5c555dd1312ae662cd6484d")
+        self.assertEqual(sha(qr_data_uri(QR_URLS[3])), "5b59c6ebec358f7d9b4dfd1f6bffb6ae4bc68ecb60a4c2964429cf333471ac5f")
+        before = {
+            "100x150-full": "2e1f83bc60e8dd456444e679d35b066c09ddb1a6623ec6ec53d2c27ac9090992",
+            "100x150-3up": "58361aac4003bd068ecc1f0671b3963280701d305c1d11eeb0e299934050478a",
+            "100x150-6up": "2d50c15f1a9d1bec21132fc6efa22b8ae1583c06065b6e3049d30720a2c572e5",
+            "150x100-2up": "b0d930868622162d815ad4f44013f1a09151f3a689ba157c4cd2a34647b7dab0",
+        }
+        for slug, name, pw, ph, lw, lh, html, css in TEMPLATES:
+            template = LabelTemplate(slug=slug, name=name, page_width_mm=pw, page_height_mm=ph,
+                                     label_width_mm=lw, label_height_mm=lh, html=html, css=css)
+            self.assertFalse(template.qr_glyph)
+            self.assertEqual(sha(render_label_html(template, [self.LABEL])), before[slug], slug)
+
+    def test_the_glyph_uses_level_q_and_a_patch_clear_of_function_patterns(self):
+        for url in QR_URLS:
+            for kind in ("box", "location"):
+                code = qr.make(url, kind)
+                # Q, or H where that fits in the same size; one version up from plain at most.
+                self.assertIn(code.error, ("Q", "H"))
+                self.assertEqual(code.version, 4)
+                self.assertLessEqual(code.version - qr.make(url).version, 1)
+                start, side = qr.patch_for(code)
+                size = code.symbol_size(border=0)[0]
+                self.assertEqual((start * 2 + side, side % 2), (size, 1))  # centred, whole modules
+                self.assertLessEqual(side / size, 0.21)
+                self.assertGreaterEqual(side, 5)
+                self.assertIn(qr.GLYPHS[kind].replace(" ", "%20")[:20], qr_data_uri(url, kind))
+        # Every version a glyph is tried at: the patch covers data modules only, or there is none.
+        # From version 7 an alignment pattern sits in the very middle, so those codes go without.
+        for length in range(5, 160, 2):
+            code = qr.make("https://x.example/" + "a" * length, "box")
+            patch = qr.patch_for(code)
+            types = qr.module_types(code)
+            if code.version >= 7:
+                self.assertIsNone(patch, code.version)
+                continue
+            self.assertIsNotNone(patch, code.designator)
+            start, side = patch
+            for r in range(start - 1, start + side + 1):  # and a module round it, for good measure
+                for c in range(start - 1, start + side + 1):
+                    self.assertIn(types[r][c], (qr_consts.TYPE_DATA_DARK, qr_consts.TYPE_DATA_LIGHT), (code.version, r, c))
+            # Even if every codeword it touches were wrong, the patch costs at most 40% of what each
+            # Reed-Solomon block can correct, leaving the rest for smudges, blur and glare.
+            damage = qr.patch_damage(code, start, side)
+            for touched, correctable in zip(damage["touched"], damage["correctable"], strict=True):
+                self.assertLessEqual(touched * 5, correctable * 2, (code.version, damage))
+
+    def test_too_long_for_a_safe_patch_falls_back_to_the_plain_code(self):
+        url = "https://a-really-quite-long-household-storage-domain.example.org/location/K7M2Q"
+        self.assertGreaterEqual(qr.make(url, "location").version, 7)
+        self.assertEqual(qr_data_uri(url, "location"), qr_data_uri(url))
+        with self.assertRaises(ValueError):
+            qr_data_uri(url, "teapot")
+
+    @skipUnless(_zxing(), "zxing-cpp is a dev dependency")
+    def test_glyph_codes_decode_to_the_same_url(self):
+        zxingcpp = _zxing()
+        for url in QR_URLS:
+            code = qr.make(url, "box")
+            patch = qr.patch_for(code)
+            # Blank (as printed), and the worst case of the whole patch read as dark.
+            for fill in (0, 1):
+                with self.subTest(url=url, fill=fill):
+                    found = zxingcpp.read_barcodes(_qr_image(code, patch, fill))
+                    self.assertEqual([r.text for r in found], [url])
+
+    def test_box_labels_get_the_box_and_location_labels_the_pin(self):
+        unit = Location.objects.create(name="Tool unit", kind="unit")
+        box = Box.objects.create(name="Fuses", location=unit)
+        template = LabelTemplate(slug="t", name="t", page_width_mm=50, page_height_mm=50, label_width_mm=50,
+                                 label_height_mm=50, html="<img src='{{ qr }}'>", css="")
+        box_mark, pin_mark = (quote(qr.GLYPHS[k][:20], safe="") for k in ("box", "location"))
+        plain = render_label_html(template, [box_label(box), location_label(unit)])
+        self.assertNotIn(box_mark, plain)
+        self.assertNotIn(pin_mark, plain)
+        template.qr_glyph = True
+        used = []
+        boxed, pinned = (render_label_html(template, [label], used) for label in (box_label(box), location_label(unit)))
+        self.assertIn(box_mark, boxed)
+        self.assertNotIn(pin_mark, boxed)
+        self.assertIn(pin_mark, pinned)
+        self.assertNotIn(box_mark, pinned)
+        # Reading {{ qr }} still records the url, and nothing about the glyph.
+        self.assertEqual(used, [{"url": box.url}, {"url": unit.url}])
+
+    def test_toggling_it_is_a_template_change(self):
+        call_command("seed_label_templates", stdout=StringIO())
+        template = LabelTemplate.objects.get(slug="100x150-6up")
+        before = template.updated_at
+        template.save()
+        self.assertEqual(LabelTemplate.objects.get(pk=template.pk).updated_at, before)
+        template.qr_glyph = True
+        template.save(update_fields=["qr_glyph"])
+        self.assertGreater(LabelTemplate.objects.get(pk=template.pk).updated_at, before)
+
+        # Printed labels say the template changed, and --reset leaves the choice alone.
+        box = Box.objects.create(name="Fuses")
+        LabelPrint.objects.create(box=box, template=template, template_slug=template.slug, template_name=template.name,
+                                  fields={"url": box.url})
+        self.assertEqual(label_status(box)["state"], "current")
+        template.qr_glyph = False
+        template.save()
+        status = label_status(Box.objects.get(pk=box.pk))
+        self.assertEqual((status["state"], status["template_changed"]), ("outdated", True))
+        LabelTemplate.objects.filter(pk=template.pk).update(qr_glyph=True)
+        call_command("seed_label_templates", "--reset", stdout=StringIO())
+        self.assertTrue(LabelTemplate.objects.get(pk=template.pk).qr_glyph)
+
+    def test_api(self):
+        call_command("seed_label_templates", stdout=StringIO())
+        User = get_user_model()
+        admin = Client()
+        admin.force_login(User.objects.create_superuser("root", password="correct horse battery"))
+        plain = Client()
+        plain.force_login(User.objects.create_user("sam", password="correct horse battery"))
+        box = Box.objects.create(name="Fuses")
+        listed = {t["slug"]: t["qr_glyph"] for t in plain.get("/api/label-templates").json()}
+        self.assertEqual(listed, {slug: False for slug, *_ in TEMPLATES})
+
+        qr_el = {"id": "q", "type": "qr", "x": 0, "y": 0, "w": 30, "h": 30}
+        made = post(admin, "/api/label-templates", design(elements=[qr_el], qr_glyph=True)).json()
+        self.assertTrue(made["qr_glyph"])
+        self.assertTrue(LabelTemplate.objects.get(slug=made["slug"]).qr_glyph)
+        self.assertTrue(post(admin, f"/api/label-templates/{made['slug']}/duplicate").json()["qr_glyph"])
+        updated = put(admin, f"/api/label-templates/{made['slug']}", design(elements=[qr_el]))
+        self.assertFalse(updated.json()["qr_glyph"])  # leaving it out turns it off
+        self.assertEqual(post(plain, "/api/label-templates", design(qr_glyph=True)).status_code, 403)
+        self.assertEqual(put(plain, f"/api/label-templates/{made['slug']}", design(qr_glyph=True)).status_code, 403)
+
+        # Previews honour it: saved templates, and unsaved ones (also as a single label).
+        LabelTemplate.objects.filter(slug="100x150-6up").update(qr_glyph=True)
+        with mock.patch("inventory.labels.render_label_pdf", side_effect=fake_label_pdf) as render:
+            self.assertEqual(plain.get(f"/api/labels/preview?template=100x150-6up&codes={box.code}").status_code, 200)
+            self.assertTrue(render.call_args.args[0].qr_glyph)
+            body = {"template": {k: v for k, v in design(elements=[qr_el]).items() if k != "name"}, "codes": [box.code]}
+            for glyph in (True, False):
+                for single in (True, False):
+                    body["template"]["qr_glyph"] = glyph
+                    r = post(admin, "/api/labels/preview", {**body, "single": single})
+                    self.assertEqual(r.status_code, 200, r.content)
+                    self.assertEqual(render.call_args.args[0].qr_glyph, glyph)
+            body["template"].pop("qr_glyph")
+            post(admin, "/api/labels/preview", body)
+            self.assertFalse(render.call_args.args[0].qr_glyph)
+
+
+@skipUnless(_weasyprint_available() and _zxing(), "Needs Pango (WeasyPrint) and zxing-cpp")
+class QrGlyphPrintTests(TestCase):
+    def test_built_ins_print_a_glyph_code_that_scans(self):
+        from .labels import first_page_png, render_label_pdf
+
+        zxingcpp = _zxing()
+        call_command("seed_label_templates", stdout=StringIO())
+        box = Box.objects.create(name="Fuses")
+        place = Location.objects.create(name="Garage")
+        for template in LabelTemplate.objects.all():
+            template.qr_glyph = True
+            single = LabelTemplate(page_width_mm=template.label_width_mm, page_height_mm=template.label_height_mm,
+                                   label_width_mm=template.label_width_mm, label_height_mm=template.label_height_mm,
+                                   html=template.html, css=template.css, qr_glyph=True)
+            for label in (box_label(box), location_label(place)):
+                with self.subTest(template=template.slug, kind=label.kind):
+                    png, _, _ = first_page_png(render_label_pdf(single, [label]), max_px=1200)
+                    found = zxingcpp.read_barcodes(Image.open(BytesIO(png)))
+                    self.assertEqual([r.text for r in found], [label.url])

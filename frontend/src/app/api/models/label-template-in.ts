@@ -24,4 +24,9 @@ export interface LabelTemplateIn {
   layout?: (Layout | null);
   page_height_mm: number;
   page_width_mm: number;
+
+  /**
+   * A box (box labels) or a map pin (location labels) in the middle of the QR code; makes it denser
+   */
+  qr_glyph?: boolean;
 }

@@ -18,5 +18,10 @@ export interface LabelTemplateOut {
   page_height_mm: number;
   page_width_mm: number;
   per_page: number;
+
+  /**
+   * A box or a map pin in the middle of the QR code
+   */
+  qr_glyph: boolean;
   slug: string;
 }

@@ -55,6 +55,9 @@ import { Session, errorText } from '../session';
                 } @else {
                   <span class="badge plain">Hand-written · edit in <a href="/admin/inventory/labeltemplate/">Admin</a></span>
                 }
+                @if (t.qr_glyph) {
+                  <span class="badge plain" data-test="glyph" title="A box or a map pin in the middle of the QR code">QR glyph</span>
+                }
               </span>
               @if (t.has_layout) {
                 <a [routerLink]="['/labels/templates', t.slug]" class="action">Edit</a>

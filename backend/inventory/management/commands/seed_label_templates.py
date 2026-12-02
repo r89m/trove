@@ -150,6 +150,8 @@ class Command(BaseCommand):
                 # A design from the label editor that happens to have this slug: never the seed's to change.
                 self.stdout.write(f"skipped {slug} (a design from the label editor)")
                 continue
+            # qr_glyph is left out on purpose: whether the QR code shows a glyph is the household's
+            # choice (made in admin for these), so not even --reset changes it.
             defaults = dict(
                 name=name,
                 page_width_mm=pw,

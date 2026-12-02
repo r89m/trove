@@ -16,7 +16,7 @@ const MAX_HISTORY = 200;
 @Injectable()
 export class EditorStore {
   readonly doc = signal<Doc>({
-    settings: { name: '', page_width_mm: 100, page_height_mm: 150, label_width_mm: 100, label_height_mm: 150 },
+    settings: { name: '', page_width_mm: 100, page_height_mm: 150, label_width_mm: 100, label_height_mm: 150, qr_glyph: false },
     elements: [],
   });
   readonly selectedId = signal<string | null>(null);

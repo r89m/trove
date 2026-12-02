@@ -131,6 +131,11 @@ type SizeKey = 'page_width_mm' | 'page_height_mm' | 'label_width_mm' | 'label_he
           {{ perPage().perPage }} {{ perPage().perPage === 1 ? 'label' : 'labels' }} per page ({{ perPage().cols }} across × {{ perPage().rows }} down)
         </p>
       }
+      <label class="check">
+        <input type="checkbox" [checked]="settings().qr_glyph" (change)="setGlyph($event)" data-prop="qr_glyph" />
+        Show a box or pin in the QR code
+      </label>
+      <p class="muted hint">A box on box labels, a map pin on location labels. It makes the code denser, so test-scan a printed label before relying on it.</p>
       <p class="muted">Select an element on the label or in the list to change it.</p>
     }
   `,
@@ -154,6 +159,7 @@ type SizeKey = 'page_width_mm' | 'page_height_mm' | 'label_width_mm' | 'label_he
     .check { display: flex; gap: 5px; align-items: center; }
     .actions button { padding: 5px 10px; }
     .warn { color: var(--warn); margin: 0; }
+    .hint { font-size: .8rem; margin-top: -6px; }
     p { margin: 0; }
   `,
 })
@@ -270,6 +276,10 @@ export class ElementProps {
 
   protected setName(ev: Event) {
     this.store.setSettings({ name: (ev.target as HTMLInputElement).value }, 'name');
+  }
+
+  protected setGlyph(ev: Event) {
+    this.store.setSettings({ qr_glyph: (ev.target as HTMLInputElement).checked });
   }
 
   protected preset(ev: Event) {

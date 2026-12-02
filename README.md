@@ -234,7 +234,7 @@ those sets its own; a location's own label follows its parent's default, not its
 the default (it can still be changed); the PDF always uses the template chosen, since one PDF has one page size.
 
 `manage.py seed_label_templates --reset` restores the built-in templates,
-discarding any edits made to them. Without `--reset`, existing templates are never
+discarding any edits made to them (but not their QR glyph setting, below). Without `--reset`, existing templates are never
 changed, so an upgrade that improves the built-ins does not reach a database that already has them.
 Neither ever touches a design made in the label editor.
 
@@ -267,6 +267,26 @@ design is always printed as written: it cannot use the template language. Hand-w
 built-ins, and any made in admin) are not editable in the editor; designs cannot be turned into HTML
 templates to edit by hand, or the other way round.
 
+### A glyph in the QR code
+
+A template can put a small glyph in the middle of its QR code: a box on box labels, a map pin on location
+labels, so the two can be told apart at a glance. It is off unless chosen: **Show a box or pin in the QR
+code** in the label editor's design settings, or the same checkbox in admin for hand-written templates
+(the built-ins). Templates need no change: `{{ qr }}` carries it.
+
+The glyph sits on a blank patch of whole modules in the middle of the code (5×5 of 33 modules for the URLs
+this app prints: 15% of the width), never over the code's finder, timing or alignment patterns. To make up
+for it the code uses error correction level Q (H when that fits in the same size) instead of M, which makes
+it one size denser (33 modules instead of 29 for a short `PUBLIC_URL`; long ones are already 33). The
+patch is kept small enough to use at most 40% of what each error-correction block can fix, leaving as much
+spare correction as a plain code has. URLs too long for a version-6 code (about 60 characters) have an
+alignment pattern in the middle, so they print without the glyph. With the setting off, codes are exactly
+as before. Turning it on or off counts as changing the template, so labels printed before are flagged.
+
+`backend/scripts/qr_glyph_scan_eval.py` measures the cost on simulated thermal prints and phone photos. A
+real phone at a normal distance should not notice, but test-scan a printed label of the smallest stock
+before relying on it.
+
 ### Out-of-date labels
 
 Opening a label PDF counts as printing it: for each box or location the app keeps its latest print,
@@ -276,6 +296,6 @@ print differently (renamed, moved, a new cell, an ancestor renamed, something ne
 template has been edited or deleted since, the box or location page says "Label out of date" with
 what changed, and the **Print labels** page lists everything to reprint, and everything never printed.
 Reading `qr` counts as reading `url`, so changing `PUBLIC_URL` flags every label too. Only edits to a
-template's sizes, HTML or CSS count as changing it; renaming it, or seeding the built-ins again on
+template's sizes, HTML, CSS or QR glyph setting count as changing it; renaming it, or seeding the built-ins again on
 start, does not. Since one PDF has one page size, that list prints one PDF per template: each label
 with the template it was last printed with, else its default.

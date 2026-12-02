@@ -467,6 +467,9 @@ class LabelTemplateIn(LabelSizesIn):
     html: str = Field("", max_length=MAX_TEMPLATE_SOURCE, description="Django template rendered once per label")
     css: str = Field("", max_length=MAX_TEMPLATE_SOURCE)
     layout: Layout | None = Field(None, description="A design from the label editor; html and css are then ignored")
+    qr_glyph: bool = Field(
+        False, description="A box (box labels) or a map pin (location labels) in the middle of the QR code; makes it denser"
+    )
 
 
 class LabelPreviewIn(Schema):
@@ -485,6 +488,7 @@ class LabelTemplateOut(Schema):
     label_height_mm: float
     per_page: int
     has_layout: bool = Field(description="Designed in the label editor; otherwise hand-written (edited in admin)")
+    qr_glyph: bool = Field(description="A box or a map pin in the middle of the QR code")
     default_for: int = Field(description="How many locations have it as their default label template")
 
     @staticmethod
@@ -503,6 +507,9 @@ class LabelDesignIn(LabelSizesIn):
 
     name: str = Field(min_length=1, max_length=100)
     layout: Layout
+    qr_glyph: bool = Field(
+        False, description="A box (box labels) or a map pin (location labels) in the middle of the QR code; makes it denser"
+    )
 
 
 # ---------------------------------------------------------------- auth
@@ -1108,6 +1115,7 @@ def _apply_design(template: LabelTemplate, data: LabelDesignIn) -> LabelTemplate
     if template.label_width_mm > template.page_width_mm or template.label_height_mm > template.page_height_mm:
         raise HttpError(400, "The label is larger than the page: make the page at least as large as one label")
     template.layout = data.layout.model_dump(mode="json")
+    template.qr_glyph = data.qr_glyph
     if template.pk is None:
         template.slug = _unique_slug(name)
     template.save()  # generates html and css from the layout
@@ -1150,6 +1158,7 @@ def duplicate_label_design(request, slug: str):
         label_width_mm=float(source.label_width_mm),
         label_height_mm=float(source.label_height_mm),
         layout=Layout.model_validate(source.layout),
+        qr_glyph=source.qr_glyph,
     )
     with transaction.atomic():
         return _apply_design(LabelTemplate(), data)
@@ -1263,6 +1272,7 @@ def preview_label_template(request, data: LabelPreviewIn):
         label_height_mm=_mm(t.label_height_mm),
         html=html,
         css=css,
+        qr_glyph=t.qr_glyph,
     )
     return _preview(template, data.codes, data.locations, single=data.single)
 

@@ -65,7 +65,7 @@ class BoxAdmin(admin.ModelAdmin):
 @admin.register(LabelTemplate)
 class LabelTemplateAdmin(admin.ModelAdmin):
     list_display = (
-        "name", "slug", "page_width_mm", "page_height_mm", "label_width_mm", "label_height_mm", "designed"
+        "name", "slug", "page_width_mm", "page_height_mm", "label_width_mm", "label_height_mm", "designed", "qr_glyph"
     )
     prepopulated_fields = {"slug": ("name",)}
 

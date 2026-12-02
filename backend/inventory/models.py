@@ -407,7 +407,8 @@ class LabelTemplate(models.Model):
     """One label design for one stock size.
 
     `html` is a Django template rendered once per label with: name, description, code,
-    location (where the thing is), url, qr (an image URL), and the thing's slot in its parent:
+    location (where the thing is), url, qr (an image URL; with qr_glyph, the code has a box or a
+    map pin in its middle), and the thing's slot in its parent:
     position (the slot as shown: a number, or the grid cell such as "B3" when the parent has a
     grid; None when it has no slot), position_in (where the slot is: the parent's name, plus the
     grandparent's when the parent is part of a unit or room, e.g. "Tool unit › Back") and
@@ -432,8 +433,18 @@ class LabelTemplate(models.Model):
     # flagged. Set by save() only on a real change: saving it unchanged, renaming it, or seeding
     # the built-ins again on every start leaves it alone.
     updated_at = models.DateTimeField(default=timezone.now)
+    # A box or a map pin in the middle of the QR code (see inventory.qr). It makes the code denser
+    # (error correction H), so it is off unless chosen; the seed never changes it, not even --reset.
+    qr_glyph = models.BooleanField(
+        "Show a box or pin in the QR code",
+        default=False,
+        help_text="A box on box labels and a map pin on location labels, in the middle of the QR code. "
+        "It makes the code denser, so test-scan the smallest labels before relying on it.",
+    )
 
-    PRINTED_FIELDS = ("page_width_mm", "page_height_mm", "label_width_mm", "label_height_mm", "html", "css")
+    PRINTED_FIELDS = (
+        "page_width_mm", "page_height_mm", "label_width_mm", "label_height_mm", "html", "css", "qr_glyph",
+    )
 
     class Meta:
         ordering = ["name"]

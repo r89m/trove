@@ -32,6 +32,8 @@ export interface Sizes {
 
 export interface Settings extends Sizes {
   name: string;
+  /** A box or a map pin in the middle of the QR code (denser code: error correction H). */
+  qr_glyph: boolean;
 }
 
 /** The common stocks: the built-in templates' sizes. */
@@ -298,6 +300,7 @@ export function docFrom(t: LabelTemplateDetail): Doc {
       page_height_mm: t.page_height_mm,
       label_width_mm: t.label_width_mm,
       label_height_mm: t.label_height_mm,
+      qr_glyph: t.qr_glyph,
     },
     elements: (t.layout?.elements ?? []).map(complete),
   };
@@ -315,6 +318,7 @@ export function newDoc(sizes: Sizes, name = 'New design'): Doc {
     page_height_mm: sizes.page_height_mm,
     label_width_mm: sizes.label_width_mm,
     label_height_mm: sizes.label_height_mm,
+    qr_glyph: false,
   };
   return { settings, elements: starterLayout(sizes.label_width_mm, sizes.label_height_mm) };
 }

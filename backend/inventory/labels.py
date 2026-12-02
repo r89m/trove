@@ -10,8 +10,7 @@ from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
 
-import segno
-
+from . import qr
 from .models import Box, LabelPrint, LabelTemplate, Location, things_behind
 
 PAGE_CSS = """
@@ -40,6 +39,9 @@ class Label:
     position_text: str = ""
     # Names of what sits directly behind it (the back drawer behind a front one).
     behind: str = ""
+    # "box" or "location": which glyph the QR code gets when the template asks for one. Not a
+    # field templates print (it is not in LABEL_FIELDS), since a thing never changes kind.
+    kind: str = "box"
 
 
 def _slot_place(parent: Location) -> str:
@@ -74,18 +76,21 @@ def box_label(box: Box) -> Label:
         box.url,
         box.location.path if box.location else "",
         **_slot(box.position, box.location),
+        kind="box",
     )
 
 
 def location_label(location: Location) -> Label:
     parent = location.parent.path if location.parent else ""
     return Label(
-        location.name, parent, location.code, location.url, parent, **_slot(location.position, location.parent)
+        location.name, parent, location.code, location.url, parent, **_slot(location.position, location.parent),
+        kind="location",
     )
 
 
-def qr_data_uri(text: str) -> str:
-    return segno.make(text, error="m").svg_data_uri(border=0)
+def qr_data_uri(text: str, glyph: str | None = None) -> str:
+    """The QR code for `text` as an SVG data: URI; `glyph` ("box" or "location") marks its middle (see inventory.qr)."""
+    return qr.svg_data_uri(text, glyph)
 
 
 # What each label field is called when saying what changed since a label was printed.
@@ -100,7 +105,7 @@ FIELD_NAMES = {
     "position_text": "Slot",
     "behind": "Behind",
 }
-LABEL_FIELDS = tuple(f.name for f in dataclass_fields(Label))
+LABEL_FIELDS = tuple(f.name for f in dataclass_fields(Label) if f.name != "kind")
 
 
 class RecordingContext(Context):
@@ -110,10 +115,12 @@ class RecordingContext(Context):
     comes through here as a lookup of the top-level name. Only label fields are noted: Django's
     own names (True, forloop, block...) are not. Reading `qr` notes `url`, since the QR code
     encodes it (the image itself is not worth storing).
+    With `glyph`, the QR code has the label's kind (a box or a map pin) in its middle.
     """
 
-    def __init__(self, label: "Label"):
-        super().__init__({**asdict(label), "qr": qr_data_uri(label.url)})
+    def __init__(self, label: "Label", glyph: bool = False):
+        values = {field: value for field, value in asdict(label).items() if field in LABEL_FIELDS}
+        super().__init__({**values, "qr": qr_data_uri(label.url, label.kind if glyph else None)})
         self.used: set[str] = set()
 
     def _note(self, key):
@@ -131,9 +138,9 @@ class RecordingContext(Context):
         return super().get(key, otherwise)
 
 
-def render_one(body: Template, label: "Label") -> tuple[str, dict]:
+def render_one(body: Template, label: "Label", glyph: bool = False) -> tuple[str, dict]:
     """One label's HTML, and {field: value} for the fields its template actually read."""
-    context = RecordingContext(label)
+    context = RecordingContext(label, glyph)
     html = body.render(context)
     values = asdict(label)
     return html, {field: values[field] for field in LABEL_FIELDS if field in context.used}
@@ -144,7 +151,7 @@ def render_label_html(template: LabelTemplate, labels: list[Label], used: list[d
     body = Template(template.html)
     rendered = []
     for label in labels:
-        html, fields = render_one(body, label)
+        html, fields = render_one(body, label, template.qr_glyph)
         rendered.append(format_html('<div class="label">{}</div>', mark_safe(html)))
         if used is not None:
             used.append(fields)
@@ -258,6 +265,7 @@ def render_label_preview(template: LabelTemplate, labels: list[Label], single: b
             label_height_mm=template.label_height_mm,
             html=template.html,
             css=template.css,
+            qr_glyph=template.qr_glyph,
         )
         png, width, height = first_page_png(render_label_pdf(alone, labels[:1]), SINGLE_PREVIEW_MAX_PX)
         return LabelPreview(png, width, height, pages=1, labels=1)

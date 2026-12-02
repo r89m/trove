@@ -3092,6 +3092,11 @@
             "title": "Has Layout",
             "type": "boolean"
           },
+          "qr_glyph": {
+            "description": "A box or a map pin in the middle of the QR code",
+            "title": "Qr Glyph",
+            "type": "boolean"
+          },
           "default_for": {
             "description": "How many locations have it as their default label template",
             "title": "Default For",
@@ -3107,6 +3112,7 @@
           "label_height_mm",
           "per_page",
           "has_layout",
+          "qr_glyph",
           "default_for"
         ],
         "title": "LabelTemplateOut",
@@ -3245,6 +3251,11 @@
             "title": "Has Layout",
             "type": "boolean"
           },
+          "qr_glyph": {
+            "description": "A box or a map pin in the middle of the QR code",
+            "title": "Qr Glyph",
+            "type": "boolean"
+          },
           "default_for": {
             "description": "How many locations have it as their default label template",
             "title": "Default For",
@@ -3277,6 +3288,7 @@
           "label_height_mm",
           "per_page",
           "has_layout",
+          "qr_glyph",
           "default_for",
           "layout",
           "updated_at"
@@ -3613,6 +3625,12 @@
           },
           "layout": {
             "$ref": "#/components/schemas/Layout"
+          },
+          "qr_glyph": {
+            "default": false,
+            "description": "A box (box labels) or a map pin (location labels) in the middle of the QR code; makes it denser",
+            "title": "Qr Glyph",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3759,6 +3777,12 @@
               }
             ],
             "description": "A design from the label editor; html and css are then ignored"
+          },
+          "qr_glyph": {
+            "default": false,
+            "description": "A box (box labels) or a map pin (location labels) in the middle of the QR code; makes it denser",
+            "title": "Qr Glyph",
+            "type": "boolean"
           }
         },
         "required": [
