@@ -2,6 +2,11 @@ from django.core.management.base import BaseCommand
 
 from inventory.models import LabelTemplate
 
+# Text that does not fit is cut off at the bottom of its box, so the boxes holding a name and a
+# description (.top, .text) are sized to end on a whole line: their height is the description's
+# margin plus a whole number of description lines, and a name line is exactly two description
+# lines, so the description is never cut through the middle however many lines the name takes.
+# line-clamp keeps a long name to as many lines as fit, ending it with "…".
 FULL_HTML = """<div class="full{% if position %} has-slot{% endif %}{% if behind %} has-behind{% endif %}">
   <div class="top">
     <div class="name">{{ name }}</div>
@@ -14,12 +19,13 @@ FULL_HTML = """<div class="full{% if position %} has-slot{% endif %}{% if behind
 </div>"""
 
 FULL_CSS = """.full { padding: 8mm; height: 100%; text-align: center; }
-.full .name { font-size: 30pt; font-weight: bold; line-height: 1.1; }
-.full .desc { font-size: 14pt; margin-top: 4mm; height: 42mm; overflow: hidden; }
-.full.has-slot .top { max-height: 46.6mm; overflow: hidden; }
-.full.has-slot .desc { height: 26mm; }
-.full.has-behind .top { max-height: 35mm; }
-.full.has-behind .desc { height: 12mm; }
+.full .top { max-height: 62mm; overflow: hidden; }
+.full .name { font-size: 30pt; font-weight: bold; line-height: 11.6mm; line-clamp: 5; }
+.full .desc { font-size: 14pt; line-height: 5.8mm; margin-top: 4mm; }
+.full.has-slot .top { max-height: 50.4mm; }
+.full.has-slot .name { line-clamp: 4; }
+.full.has-behind .top { max-height: 38.8mm; }
+.full.has-behind .name { line-clamp: 3; }
 .full .behind { position: absolute; left: 8mm; right: 8mm; bottom: 89mm; height: 12mm; padding-top: 1mm; border-top: 0.3mm solid #000; text-align: left; }
 .full .behind .cap { font-size: 7pt; line-height: 3.5mm; letter-spacing: 1pt; text-transform: uppercase; }
 .full .behind .bn { font-size: 13pt; line-height: 6mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -42,15 +48,15 @@ STRIP_HTML = """<div class="strip{% if position %} has-slot{% endif %}{% if behi
 STRIP_CSS = """.label { border-bottom: 0.2mm dashed #888; }
 .strip { padding: 5mm; height: 100%; }
 .strip .qr { width: 36mm; height: 36mm; position: absolute; left: 5mm; top: 5mm; }
-.strip .text { margin-left: 41mm; height: 36mm; overflow: hidden; }
-.strip .name { font-size: 17pt; font-weight: bold; line-height: 1.1; }
-.strip .desc { font-size: 9.5pt; margin-top: 2mm; }
-.strip.has-slot .text { height: 30mm; margin-right: 18mm; overflow-wrap: break-word; }
-.strip.has-slot .name { max-height: 26.4mm; overflow: hidden; }
+.strip .text { margin-left: 41mm; height: 35.3mm; overflow: hidden; }
+.strip .name { font-size: 17pt; font-weight: bold; line-height: 7.4mm; line-clamp: 4; }
+.strip .desc { font-size: 9.5pt; line-height: 3.7mm; margin-top: 2mm; }
+.strip.has-slot .text { height: 27.9mm; margin-right: 18mm; overflow-wrap: break-word; }
+.strip.has-slot .name { line-clamp: 3; }
 .strip .n { position: absolute; right: 5mm; top: 5mm; min-width: 13mm; height: 13mm; padding: 0 1mm; border: 0.6mm solid #000; border-radius: 2mm; text-align: center; font-size: 22pt; font-weight: bold; line-height: 11.8mm; }
 .strip .n.long { font-size: 17pt; }
-.strip.has-behind .text { height: 25mm; }
-.strip.has-behind .name { max-height: 19.8mm; }
+.strip.has-behind .text { height: 24.2mm; }
+.strip.has-behind .name { line-clamp: 3; }
 .strip .behind { position: absolute; left: 46mm; right: 5mm; bottom: 11.5mm; height: 5.5mm; padding-top: 0.8mm; border-top: 0.2mm solid #000; font-size: 9pt; line-height: 4.5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .strip .behind .cap { font-size: 6.5pt; letter-spacing: 0.8pt; text-transform: uppercase; }
 .strip .slot { position: absolute; left: 46mm; right: 5mm; bottom: 6mm; height: 5mm; font-size: 9.5pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -59,16 +65,18 @@ STRIP_CSS = """.label { border-bottom: 0.2mm dashed #888; }
 # A 29-module QR (every URL this app prints) at 28 mm has 0.97 mm modules, so the four-module
 # quiet zone it needs is 3.9 mm. The QR keeps that clear of the badge, the text and the cut lines
 # (including the neighbouring labels' lines on its top and left edges); the badge sits in the
-# column beside it, and the QR is centred when there is no badge.
+# column beside it, and the QR is centred when there is no badge. The text is centred in the space under
+# the QR's quiet zone as a table cell, not by a transform, which would move it only after layout: lines laid out
+# past the bottom of the page were dropped before the transform could lift them back into view.
 SQUARE_HTML = """<div class="sq{% if position %} has-slot{% endif %}{% if behind %} has-behind{% endif %}">
   {% if position %}<div class="n{% if position|length > 2 %} long{% endif %}">{{ position }}</div>{% endif %}
   <img class="qr" src="{{ qr }}">
-  <div class="info">
+  <div class="info"><div class="mid">
     <div class="name">{{ name }}</div>
     {% if behind %}<div class="behind">Behind: {{ behind }}</div>{% endif %}
     {% if position %}<div class="place">{{ position_in }}</div>{% endif %}
     <div class="code">{{ code }}</div>
-  </div>
+  </div></div>
 </div>"""
 
 SQUARE_CSS = """.label { border-right: 0.2mm dashed #888; border-bottom: 0.2mm dashed #888; }
@@ -77,7 +85,8 @@ SQUARE_CSS = """.label { border-right: 0.2mm dashed #888; border-bottom: 0.2mm d
 .sq.has-slot .qr { left: 17.9mm; }
 .sq .n { position: absolute; left: 2.5mm; top: 3.9mm; width: 11mm; height: 11mm; border: 0.5mm solid #000; border-radius: 1.6mm; font-size: 17pt; font-weight: bold; line-height: 10mm; white-space: nowrap; overflow: hidden; }
 .sq .n.long { font-size: 12pt; }
-.sq .info { position: absolute; left: 2.5mm; right: 2.5mm; top: 42.6mm; transform: translateY(-50%); }
+.sq .info { position: absolute; left: 2.5mm; top: 35.8mm; width: 45mm; height: 13.6mm; display: table; table-layout: fixed; }
+.sq .mid { display: table-cell; vertical-align: middle; }
 .sq .name { font-size: 9pt; font-weight: bold; line-height: 3.4mm; max-height: 6.8mm; overflow: hidden; line-clamp: 2; }
 .sq.has-behind .name { max-height: 3.4mm; white-space: nowrap; text-overflow: ellipsis; }
 .sq .behind, .sq .place { height: 3mm; line-height: 3mm; font-size: 6.5pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -106,11 +115,11 @@ WIDE_CSS = """.label { border-bottom: 0.2mm dashed #888; }
 .wide .qr { position: absolute; left: 5.5mm; top: 5.5mm; width: 32mm; height: 32mm; }
 .wide .code { position: absolute; left: 3mm; width: 37mm; top: 42.5mm; height: 4mm; line-height: 4mm; text-align: center; font-size: 10pt; letter-spacing: 1.5pt; font-family: "DejaVu Sans Mono", monospace; }
 .wide .text { position: absolute; left: 43mm; right: 5mm; top: 5mm; height: 40mm; overflow: hidden; overflow-wrap: break-word; }
-.wide .name { font-size: 20pt; font-weight: bold; line-height: 8mm; max-height: 16mm; overflow: hidden; line-clamp: 2; }
-.wide .desc { font-size: 10pt; line-height: 4.4mm; margin-top: 1.5mm; }
-.wide.has-slot .text { right: 27mm; height: 33mm; }
-.wide.has-behind .text { height: 32mm; }
-.wide.has-slot.has-behind .text { height: 27.5mm; }
+.wide .name { font-size: 20pt; font-weight: bold; line-height: 8.8mm; max-height: 17.6mm; overflow: hidden; line-clamp: 2; }
+.wide .desc { font-size: 10pt; line-height: 4.4mm; margin-top: 0.4mm; }
+.wide.has-slot .text { right: 27mm; height: 31.2mm; }
+.wide.has-behind .text { height: 31.2mm; }
+.wide.has-slot.has-behind .text { height: 26.8mm; }
 .wide .n { position: absolute; right: 5mm; top: 5mm; min-width: 16mm; height: 16mm; padding: 0 1mm; border: 0.6mm solid #000; border-radius: 2mm; text-align: center; font-size: 26pt; font-weight: bold; line-height: 14.8mm; white-space: nowrap; }
 .wide .n.long { font-size: 19pt; }
 .wide .foot { position: absolute; left: 43mm; right: 5mm; bottom: 5mm; }
