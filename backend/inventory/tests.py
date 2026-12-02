@@ -175,6 +175,59 @@ class LocationContentsTests(TestCase):
         self.assertFalse(storage.exists(name))
         self.assertFalse(Photo.objects.exists())
 
+    def _photos(self, owner_url, n):
+        ids = []
+        for _ in range(n):
+            r = self.client.post(f"{owner_url}/photos", {"image": image_upload()})
+            self.assertEqual(r.status_code, 200, r.content)
+            ids.append(r.json()["id"])
+        return ids
+
+    def test_replacing_a_photo_keeps_its_place_and_caption_and_removes_the_old_file(self):
+        for owner_url in (f"/api/boxes/{Box.objects.create(name='B').code}", f"/api/locations/code/{self.drawer.code}"):
+            with self.subTest(owner_url):
+                first, second, third = self._photos(owner_url, 3)
+                Photo.objects.filter(pk=first).update(caption="Before the clear-out")
+                old = Photo.objects.get(pk=first)
+                storage, old_name = old.image.storage, old.image.name
+                self.assertEqual(Client().post(f"/api/photos/{first}/replace", {"image": image_upload()}).status_code, 401)
+
+                buf = BytesIO()
+                Image.new("RGB", (3000, 1000), "blue").save(buf, "PNG")
+                buf.seek(0)
+                buf.name = "new.png"
+                r = self.client.post(f"/api/photos/{first}/replace", {"image": buf})
+                self.assertEqual(r.status_code, 200, r.content)
+                new = r.json()
+                self.assertNotEqual(new["id"], first)
+                self.assertEqual(new["url"], f"/api/photos/{new['id']}/file")
+                self.assertEqual(new["caption"], "Before the clear-out")
+
+                photos = self.client.get(owner_url).json()["photos"]
+                self.assertEqual([p["id"] for p in photos], [new["id"], second, third])
+                self.assertFalse(Photo.objects.filter(pk=first).exists())
+                self.assertFalse(storage.exists(old_name))
+                replaced = Photo.objects.get(pk=new["id"])
+                self.assertTrue(storage.exists(replaced.image.name))
+                with Image.open(replaced.image.path) as img:  # processed like an upload
+                    self.assertEqual((img.format, max(img.size)), ("JPEG", 2000))
+                self.assertEqual(self.client.get(f"/api/photos/{first}/file").status_code, 404)
+                self.assertEqual(self.client.get(new["url"]).status_code, 200)
+
+    def test_replacing_with_something_that_is_not_an_image_changes_nothing(self):
+        (photo_id,) = self._photos(f"/api/locations/code/{self.drawer.code}", 1)
+        photo = Photo.objects.get(pk=photo_id)
+        files_before = sorted(photo.image.storage.listdir(photo.image.name.rsplit("/", 1)[0])[1])
+        junk = BytesIO(b"not an image")
+        junk.name = "notes.txt"
+        r = self.client.post(f"/api/photos/{photo_id}/replace", {"image": junk})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("could not be read as an image", r.json()["detail"])
+        self.assertEqual(list(Photo.objects.values_list("id", "image")), [(photo_id, photo.image.name)])
+        self.assertTrue(photo.image.storage.exists(photo.image.name))
+        self.assertEqual(sorted(photo.image.storage.listdir(photo.image.name.rsplit("/", 1)[0])[1]), files_before)
+        self.assertEqual(self.client.post("/api/photos/999999/replace", {"image": image_upload()}).status_code, 404)
+
     def test_search_finds_a_drawer_by_its_contents(self):
         Item.objects.create(location=self.drawer, name="Scissors")
         Item.objects.create(location=self.drawer, name="Tape")

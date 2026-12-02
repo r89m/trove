@@ -957,6 +957,65 @@
         ]
       }
     },
+    "/api/photos/{photo_id}/replace": {
+      "post": {
+        "operationId": "replace_photo",
+        "summary": "Replace Photo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "photo_id",
+            "schema": {
+              "title": "Photo Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhotoOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "Swap a photo's image for a new one, keeping its caption and its place in the order (so the first\nphoto stays the cover). The result is a new photo with a new id, and so a new URL: the old one may be\ncached for a day. If the upload is not an image, nothing changes.",
+        "tags": [
+          "photos"
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "image": {
+                    "format": "binary",
+                    "title": "Image",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "image"
+                ],
+                "title": "FileParams",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/shares": {
       "get": {
         "operationId": "list_shares",

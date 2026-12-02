@@ -49,6 +49,8 @@ export type { AddLocationPhoto$Params as AddLocationPhoto$Params } from './fn/ph
 export { addLocationPhoto as addLocationPhoto } from './fn/photos/add-location-photo';
 export type { DeletePhoto$Params as DeletePhoto$Params } from './fn/photos/delete-photo';
 export { deletePhoto as deletePhoto } from './fn/photos/delete-photo';
+export type { ReplacePhoto$Params as ReplacePhoto$Params } from './fn/photos/replace-photo';
+export { replacePhoto as replacePhoto } from './fn/photos/replace-photo';
 export type { ListShares$Params as ListShares$Params } from './fn/shares/list-shares';
 export { listShares as listShares } from './fn/shares/list-shares';
 export type { CreateShare$Params as CreateShare$Params } from './fn/shares/create-share';

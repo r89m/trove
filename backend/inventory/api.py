@@ -923,7 +923,8 @@ def delete_item(request, item_id: int):
     return 204, None
 
 
-def _new_photo(image: UploadedFile, code: str, **owner) -> Photo:
+def _as_jpeg(image: UploadedFile) -> ContentFile:
+    """The upload upright, at most MAX_PHOTO_PX on its longer side, as a JPEG; 400 if it is not an image."""
     try:
         img = ImageOps.exif_transpose(Image.open(image))
         img.thumbnail((MAX_PHOTO_PX, MAX_PHOTO_PX))
@@ -931,8 +932,12 @@ def _new_photo(image: UploadedFile, code: str, **owner) -> Photo:
         img.convert("RGB").save(out, "JPEG", quality=85)
     except Exception:
         raise HttpError(400, "That file could not be read as an image")
+    return ContentFile(out.getvalue())
+
+
+def _new_photo(image: UploadedFile, code: str, **owner) -> Photo:
     photo = Photo(**owner)
-    photo.image.save(f"{code}.jpg", ContentFile(out.getvalue()))
+    photo.image.save(f"{code}.jpg", _as_jpeg(image))
     return photo
 
 
@@ -954,6 +959,31 @@ def delete_photo(request, photo_id: int):
     photo.image.delete(save=False)
     photo.delete()
     return 204, None
+
+
+@api.post("/photos/{photo_id}/replace", response=PhotoOut, tags=["photos"])
+def replace_photo(request, photo_id: int, image: UploadedFile = File(...)):
+    """Swap a photo's image for a new one, keeping its caption and its place in the order (so the first
+    photo stays the cover). The result is a new photo with a new id, and so a new URL: the old one may be
+    cached for a day. If the upload is not an image, nothing changes."""
+    old = get_object_or_404(Photo, pk=photo_id)
+    owner = old.box or old.location
+    content = _as_jpeg(image)
+    photo = Photo(box_id=old.box_id, location_id=old.location_id, caption=old.caption)
+    photo.image.save(f"{owner.code}.jpg", content, save=False)
+    try:
+        with transaction.atomic():
+            photo.save()
+            # Photos are ordered by created_at: taking the old one's puts this one in its place.
+            Photo.objects.filter(pk=photo.pk).update(created_at=old.created_at)
+            old.delete()
+    except Exception:
+        photo.image.delete(save=False)
+        raise
+    # Only once the rows are swapped, so a failure never leaves a photo without its file.
+    old.image.delete(save=False)
+    photo.created_at = old.created_at
+    return photo
 
 
 @api.get("/photos/{photo_id}/file", include_in_schema=False)
