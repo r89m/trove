@@ -377,7 +377,18 @@ class BoxPatch(Schema):
 
 
 class MoveIn(Schema):
+    """Send `position` too to give the box its slot or cell in the same request (e.g. to undo a move)."""
+
     location_id: int | None
+    position: int | None = Field(None, ge=1)
+
+
+class CodeLookupOut(Schema):
+    """What a label's code belongs to."""
+
+    type: Literal["location", "box"]
+    code: str
+    name: str
 
 
 class ShareOut(Schema):
@@ -645,6 +656,17 @@ def _location(code: str) -> Location:
     )
 
 
+@api.get("/codes/{code}", response=CodeLookupOut, tags=["locations"])
+def look_up_code(request, code: str):
+    """Whether a label's code is a box's or a location's, e.g. for a code typed in by hand."""
+    code = code.strip().upper()
+    for type_, model in (("box", Box), ("location", Location)):
+        thing = model.objects.filter(code=code).only("code", "name").first()
+        if thing is not None:
+            return {"type": type_, "code": thing.code, "name": thing.name}
+    raise HttpError(404, f"No box or location has the code {code}")
+
+
 @api.get("/locations/code/{code}", response=LocationDetail, tags=["locations"])
 def get_location(request, code: str):
     """A location with its own contents and photos, and its slots in physical order."""
@@ -871,19 +893,31 @@ def delete_box(request, code: str):
 
 @api.post("/boxes/{code}/move", response=BoxDetail, tags=["boxes"])
 def move_box(request, code: str, data: MoveIn):
+    """Move a box, recording the move; its old slot is cleared unless `position` is sent."""
     box = _box(code)
     target = get_object_or_404(Location, pk=data.location_id) if data.location_id else None
-    if (target.pk if target else None) != box.location_id:
-        MoveEvent.objects.create(
-            box=box,
-            from_location=box.location,
-            to_location=target,
-            from_path=box.location.path if box.location else "",
-            to_path=target.path if target else "",
-            moved_by=request.user,
-        )
-        box.location = target
-        box.position = None  # its old slot means nothing in the new place
+    position_sent = "position" in data.model_fields_set
+    if position_sent:
+        if data.position is not None and target is None:
+            raise HttpError(400, NO_SLOT_WITHOUT_LOCATION)
+        _check_slot(target, data.position)
+    moving = (target.pk if target else None) != box.location_id
+    if not moving and not position_sent:
+        return box
+    with transaction.atomic():
+        if moving:
+            MoveEvent.objects.create(
+                box=box,
+                from_location=box.location,
+                to_location=target,
+                from_path=box.location.path if box.location else "",
+                to_path=target.path if target else "",
+                moved_by=request.user,
+            )
+            box.location = target
+            box.position = None  # its old slot means nothing in the new place
+        if position_sent:
+            box.position = data.position
         box.save()
     return box
 

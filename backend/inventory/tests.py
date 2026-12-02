@@ -555,6 +555,60 @@ class GridTests(TestCase):
 
 
 @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+class ScanningTests(TestCase):
+    """What organising by scanning labels needs: looking a code up, and moving a box with its slot at once."""
+
+    def setUp(self):
+        self.client = Client()
+        get_user_model().objects.create_user("sam", password="correct horse battery")
+        self.client.login(username="sam", password="correct horse battery")
+        self.shed = Location.objects.create(name="Shed")
+        self.drawers = Location.objects.create(
+            name="Drawers", kind="unit", parent=self.shed, grid_columns=3, grid_rows=2
+        )
+        self.box = Box.objects.create(name="Fuses", location=self.shed, position=2)
+
+    def test_look_up_code_says_box_or_location(self):
+        r = self.client.get(f"/api/codes/{self.box.code.lower()}")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json(), {"type": "box", "code": self.box.code, "name": "Fuses"})
+        r = self.client.get(f"/api/codes/{self.drawers.code}")
+        self.assertEqual(r.json(), {"type": "location", "code": self.drawers.code, "name": "Drawers"})
+        r = self.client.get("/api/codes/ZZZZZ")
+        self.assertEqual(r.status_code, 404)
+        self.assertIn("ZZZZZ", r.json()["detail"])
+        self.assertEqual(Client().get(f"/api/codes/{self.box.code}").status_code, 401)
+
+    def test_move_with_position_sets_cell_in_one_request(self):
+        r = post(self.client, f"/api/boxes/{self.box.code}/move", {"location_id": self.drawers.id, "position": 5})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((r.json()["position"], r.json()["grid_ref"]), (5, "B2"))
+        self.assertEqual(MoveEvent.objects.filter(box=self.box).count(), 1)
+
+    def test_move_back_restores_old_slot_and_records_both_moves(self):
+        post(self.client, f"/api/boxes/{self.box.code}/move", {"location_id": self.drawers.id})
+        r = post(self.client, f"/api/boxes/{self.box.code}/move", {"location_id": self.shed.id, "position": 2})
+        self.assertEqual((r.json()["location_id"], r.json()["position"]), (self.shed.id, 2))
+        paths = [(m["from_path"], m["to_path"]) for m in r.json()["moves"]]
+        self.assertCountEqual(paths, [("Shed", "Shed › Drawers"), ("Shed › Drawers", "Shed")])
+
+    def test_move_to_same_place_with_position_changes_only_the_slot(self):
+        r = post(self.client, f"/api/boxes/{self.box.code}/move", {"location_id": self.shed.id, "position": 7})
+        self.assertEqual(r.json()["position"], 7)
+        r = post(self.client, f"/api/boxes/{self.box.code}/move", {"location_id": self.shed.id, "position": None})
+        self.assertIsNone(r.json()["position"])
+        self.assertFalse(MoveEvent.objects.filter(box=self.box).exists())
+
+    def test_move_with_bad_position_changes_nothing(self):
+        r = post(self.client, f"/api/boxes/{self.box.code}/move", {"location_id": self.drawers.id, "position": 7})
+        self.assertEqual(r.status_code, 400)
+        r = post(self.client, f"/api/boxes/{self.box.code}/move", {"location_id": None, "position": 1})
+        self.assertEqual(r.status_code, 400)
+        self.box.refresh_from_db()
+        self.assertEqual((self.box.location_id, self.box.position), (self.shed.id, 2))
+        self.assertFalse(MoveEvent.objects.filter(box=self.box).exists())
+
+
 class BehindTests(TestCase):
     """A unit two drawers deep: each front drawer's label names the one behind it."""
 

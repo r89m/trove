@@ -14,6 +14,7 @@ import { PhotoGallery } from '../components/photo-gallery';
 import { PhotoUpload } from '../components/photo-upload';
 import { PageTabs, PageTab, tabFor } from '../components/page-tabs';
 import { PhotosPanel } from '../components/photos-panel';
+import { ScanInto } from '../components/scan-into';
 import { Placement, SlotGrid, savePlacements } from '../components/slot-grid';
 import { errorText } from '../session';
 
@@ -29,7 +30,7 @@ const RENAMED = new Map<string, Tab>([['labels', 'settings']]);
 
 /** Everything in one location, reached by its permanent link. */
 @Component({
-  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, LabelStatusDetail, LabelStatusLine, PageTabs, PhotoGallery, PhotoUpload, PhotosPanel, SlotGrid],
+  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, LabelStatusDetail, LabelStatusLine, PageTabs, PhotoGallery, PhotoUpload, PhotosPanel, ScanInto, SlotGrid],
   template: `
     @if (error()) {
       <p class="error">{{ error() }}</p>
@@ -49,6 +50,8 @@ const RENAMED = new Map<string, Tab>([['labels', 'settings']]);
 
       @switch (current()) {
         @case ('overview') {
+          <app-scan-into [location]="l" [locations]="all()" (closed)="refresh()" />
+
           @if (l.photos.length) {
             <app-photo-gallery [photos]="l.photos" />
           } @else {
@@ -257,6 +260,16 @@ export class LocationPage {
     this.columns = location.grid_columns;
     this.rows = location.grid_rows;
     this.behindId = location.behind_id;
+  }
+
+  /** Fetches the location, the boxes inside it and the list of locations again, e.g. after scanning boxes in. */
+  refresh() {
+    this.api.invoke(listLocations).then((l) => this.all.set(l));
+    return this.run(async () => {
+      const location = await this.api.invoke(getLocation, { code: this.code() });
+      this.boxes.set(await this.api.invoke(listBoxes, { location_id: location.id }));
+      this.location.set(location);
+    });
   }
 
   /** Fetches the location again; the forms keep what is typed in them. */

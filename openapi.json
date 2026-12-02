@@ -182,6 +182,44 @@
         ]
       }
     },
+    "/api/codes/{code}": {
+      "get": {
+        "operationId": "look_up_code",
+        "summary": "Look Up Code",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeLookupOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "Whether a label's code is a box's or a location's, e.g. for a code typed in by hand.",
+        "tags": [
+          "locations"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/locations/code/{code}": {
       "get": {
         "operationId": "get_location",
@@ -628,6 +666,7 @@
             }
           }
         },
+        "description": "Move a box, recording the move; its old slot is cleared unless `position` is sent.",
         "tags": [
           "boxes"
         ],
@@ -1768,6 +1807,34 @@
         "title": "LocationIn",
         "type": "object"
       },
+      "CodeLookupOut": {
+        "description": "What a label's code belongs to.",
+        "properties": {
+          "type": {
+            "enum": [
+              "location",
+              "box"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "code",
+          "name"
+        ],
+        "title": "CodeLookupOut",
+        "type": "object"
+      },
       "CellOut": {
         "description": "One cell of a location's grid.",
         "properties": {
@@ -2835,6 +2902,7 @@
         "type": "object"
       },
       "MoveIn": {
+        "description": "Send `position` too to give the box its slot or cell in the same request (e.g. to undo a move).",
         "properties": {
           "location_id": {
             "anyOf": [
@@ -2846,6 +2914,18 @@
               }
             ],
             "title": "Location Id"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position"
           }
         },
         "required": [

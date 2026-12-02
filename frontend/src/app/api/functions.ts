@@ -13,6 +13,8 @@ export type { ListLocations$Params as ListLocations$Params } from './fn/location
 export { listLocations as listLocations } from './fn/locations/list-locations';
 export type { CreateLocation$Params as CreateLocation$Params } from './fn/locations/create-location';
 export { createLocation as createLocation } from './fn/locations/create-location';
+export type { LookUpCode$Params as LookUpCode$Params } from './fn/locations/look-up-code';
+export { lookUpCode as lookUpCode } from './fn/locations/look-up-code';
 export type { GetLocation$Params as GetLocation$Params } from './fn/locations/get-location';
 export { getLocation as getLocation } from './fn/locations/get-location';
 export type { SetSlotPositions$Params as SetSlotPositions$Params } from './fn/locations/set-slot-positions';

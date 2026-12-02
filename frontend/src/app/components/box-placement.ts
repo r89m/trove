@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { Component, ElementRef, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -5,6 +6,7 @@ import { Api } from '../api/api';
 import { getLocation, moveBox, updateBox } from '../api/functions';
 import { BoxDetail, LocationDetail, LocationOut } from '../api/models';
 import { errorText } from '../session';
+import { QrScanner, ScannedLabel } from './qr-scanner';
 import { Placement, SlotGrid, savePlacements } from './slot-grid';
 
 /**
@@ -14,11 +16,18 @@ import { Placement, SlotGrid, savePlacements } from './slot-grid';
  */
 @Component({
   selector: 'app-box-placement',
-  imports: [FormsModule, RouterLink, SlotGrid],
+  imports: [FormsModule, RouterLink, QrScanner, SlotGrid],
   template: `
     @let b = box();
     <div class="card stack">
-      <h2>Where it lives</h2>
+      <div class="row">
+        <h2 class="grow">Where it lives</h2>
+        <button (click)="scanner.open()">Scan its location</button>
+      </div>
+      <app-qr-scanner #scanner (scanned)="scanned($event)">
+        <strong scanHeading>Scan the label of where {{ b.name }} lives</strong>
+        <p class="muted">The shelf, drawer or unit it goes in. It is moved there at once; you can then choose its cell or slot.</p>
+      </app-qr-scanner>
       @if (error()) {
         <p class="error">{{ error() }}</p>
       }
@@ -71,7 +80,7 @@ import { Placement, SlotGrid, savePlacements } from './slot-grid';
       } @else if (b.location_id !== null) {
         <label class="row">
           <span class="grow muted">Slot in {{ currentLocation()?.name ?? 'its location' }}, printed on the label</span>
-          <input class="slot" type="number" min="1" inputmode="numeric" placeholder="None"
+          <input #slotInput class="slot" type="number" min="1" inputmode="numeric" placeholder="None"
             [value]="b.position ?? ''" (change)="setPosition($event)" />
         </label>
       }
@@ -85,6 +94,7 @@ import { Placement, SlotGrid, savePlacements } from './slot-grid';
   `,
   styles: `
     .slot { width: 6.5em; }
+    h2.grow { margin: 0; }
     dialog.placer {
       /* Held at the top, so the grid stays put while the cell panel opens and closes below it. */
       width: min(720px, calc(100vw - 16px)); max-width: none; max-height: calc(100dvh - 16px); margin: 8px auto auto; padding: 0;
@@ -108,6 +118,10 @@ export class BoxPlacement {
   /** The box's location when it has a grid, for picking a cell. */
   protected parentGrid = signal<LocationDetail | null>(null);
   private placer = viewChild<ElementRef<HTMLDialogElement>>('placer');
+  private slotInput = viewChild<ElementRef<HTMLInputElement>>('slotInput');
+  private scanner = viewChild.required(QrScanner);
+  /** A location just scanned: once the box shows it, its grid dialog opens or its slot input takes focus. */
+  private scannedInto = signal<string | null>(null);
   /** Whether the grid dialog is open (its grid is only built then). */
   protected placing = signal(false);
   protected placeError = signal('');
@@ -129,6 +143,21 @@ export class BoxPlacement {
         return;
       }
       this.api.invoke(getLocation, { code: location.code }).then((l) => this.parentGrid.set(l), () => this.parentGrid.set(null));
+    });
+    effect(() => {
+      const code = this.scannedInto();
+      const location = this.currentLocation();
+      if (!code || location?.code !== code) return;
+      if (location.grid_columns) {
+        // Wait for the grid to load and its dialog to be on the page.
+        if (this.parentGrid()?.code !== code || !this.placer()) return;
+        untracked(() => this.openGrid());
+      } else {
+        const input = this.slotInput();
+        if (!input) return;
+        input.nativeElement.focus();
+      }
+      this.scannedInto.set(null);
     });
   }
 
@@ -177,6 +206,27 @@ export class BoxPlacement {
       },
       (e) => this.placeError.set(errorText(e)),
     );
+  }
+
+  /** A label scanned from "Scan its location": a location's moves the box there; a box's is refused. */
+  protected async scanned(label: ScannedLabel) {
+    const scanner = this.scanner();
+    if (label.type === 'box') {
+      scanner.say('That is a box label; scan a shelf, drawer or unit.', false);
+      return;
+    }
+    try {
+      // Locations made since the page loaded are not in the list; the API knows them all.
+      const id = this.locations().find((l) => l.code === label.code)?.id
+        ?? (await this.api.invoke(getLocation, { code: label.code })).id;
+      const box = await this.api.invoke(moveBox, { code: this.code(), body: { location_id: id } });
+      this.error.set('');
+      this.scannedInto.set(label.code);
+      scanner.close();
+      this.updated.emit(box);
+    } catch (e) {
+      scanner.say(e instanceof HttpErrorResponse && e.status === 404 ? `No location has the code ${label.code}` : errorText(e), false);
+    }
   }
 
   /** Runs an action and shows the API's message if it fails. */

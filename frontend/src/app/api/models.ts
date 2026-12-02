@@ -7,6 +7,7 @@ export type { BoxIn } from './models/box-in';
 export type { BoxPatch } from './models/box-patch';
 export type { BoxSummary } from './models/box-summary';
 export type { CellOut } from './models/cell-out';
+export type { CodeLookupOut } from './models/code-lookup-out';
 export type { CredentialsIn } from './models/credentials-in';
 export type { ItemIn } from './models/item-in';
 export type { ItemOut } from './models/item-out';

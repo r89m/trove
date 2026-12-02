@@ -186,6 +186,30 @@ A unit two drawers deep is one location holding two, e.g. "Front" and "Back", ea
 own grid. Set Front's "behind" to Back (they must share a parent) and each front drawer's
 label names what is in the same cell at the back.
 
+## Organising by scanning
+
+The camera on a phone can put things away by their QR labels:
+
+- **Location first.** On a location's page, **Scan boxes into here** opens the camera. Each box label
+  read moves that box straight into the location, or into a shelf or drawer inside it: pick it at the top,
+  or scan that shelf's own label. Right after each box, tap its cell on the mini grid (or "No cell"), or
+  give it a slot number; scanning the next box just leaves the last one without. **Undo** puts the latest
+  box back where it was, in its old slot.
+- **Box first.** On a box's page, **Scan its location** (in "Where it lives") opens the camera; scanning a
+  shelf, drawer or unit's label moves the box there and then opens its grid, or the slot field.
+
+Every move is in the box's history as usual (an undone move shows as a move there and one back). A label
+is read once while it stays in view. Labels printed under an older `PUBLIC_URL` still work: only the
+`/box/<code>` or `/location/<code>` part of the link counts. Each dialog also takes the 5-character code
+typed in, for when there is no camera.
+
+**The camera needs HTTPS.** Browsers only give a page the camera on `https://` addresses (or `localhost`),
+so open the app through Nginx Proxy Manager with a certificate; over plain `http://` on the network the
+scanner says so and only typing a code works. QR codes are read by the browser's own `BarcodeDetector`
+where it has one (Chrome on Android), otherwise by [ZXing-C++](https://github.com/zxing-cpp/zxing-cpp)
+compiled to WebAssembly (`zxing-wasm`; iOS Safari, Firefox): about 1 MB, served by the app itself from
+`/zxing/` and fetched the first time the scanner opens.
+
 ## Label templates
 
 Templates are rows in the database, edited in Django admin under **Label templates**.
