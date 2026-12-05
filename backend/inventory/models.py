@@ -415,7 +415,8 @@ class LabelTemplate(models.Model):
     position_text (e.g. "Slot 3 in Tool unit" or "Slot B3 in Tool unit", or "" when there is no
     slot), and behind (the names of what sits directly behind it, e.g. the back drawer behind a
     front one, joined with ", "; "" when nothing is). Boxes and locations both use it.
-    A page holds as many labels as fit, so small labels tile onto a larger sheet for cutting.
+    A page holds as many labels as fit, so small labels tile onto a larger sheet for cutting, with a faint
+    cutting guide between neighbours (drawn by the page, see inventory.labels.page_guides).
     """
 
     slug = models.SlugField(unique=True)

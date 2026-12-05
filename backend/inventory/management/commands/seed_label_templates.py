@@ -45,8 +45,7 @@ STRIP_HTML = """<div class="strip{% if position %} has-slot{% endif %}{% if behi
   <div class="code">{{ code }}</div>
 </div>"""
 
-STRIP_CSS = """.label { border-bottom: 0.2mm dashed #888; }
-.strip { padding: 5mm; height: 100%; }
+STRIP_CSS = """.strip { padding: 5mm; height: 100%; }
 .strip .qr { width: 36mm; height: 36mm; position: absolute; left: 5mm; top: 5mm; }
 .strip .text { margin-left: 41mm; height: 35.3mm; overflow: hidden; }
 .strip .name { font-size: 17pt; font-weight: bold; line-height: 7.4mm; line-clamp: 4; }
@@ -64,7 +63,7 @@ STRIP_CSS = """.label { border-bottom: 0.2mm dashed #888; }
 
 # A 29-module QR (every URL this app prints) at 28 mm has 0.97 mm modules, so the four-module
 # quiet zone it needs is 3.9 mm. The QR keeps that clear of the badge, the text and the cut lines
-# (including the neighbouring labels' lines on its top and left edges); the badge sits in the
+# on every side (the page draws them between labels; see inventory.labels); the badge sits in the
 # column beside it, and the QR is centred when there is no badge. The text is centred in the space under
 # the QR's quiet zone as a table cell, not by a transform, which would move it only after layout: lines laid out
 # past the bottom of the page were dropped before the transform could lift them back into view.
@@ -79,8 +78,7 @@ SQUARE_HTML = """<div class="sq{% if position %} has-slot{% endif %}{% if behind
   </div></div>
 </div>"""
 
-SQUARE_CSS = """.label { border-right: 0.2mm dashed #888; border-bottom: 0.2mm dashed #888; }
-.sq { height: 100%; text-align: center; }
+SQUARE_CSS = """.sq { height: 100%; text-align: center; }
 .sq .qr { position: absolute; top: 3.9mm; left: 11mm; width: 28mm; height: 28mm; }
 .sq.has-slot .qr { left: 17.9mm; }
 .sq .n { position: absolute; left: 2.5mm; top: 3.9mm; width: 11mm; height: 11mm; border: 0.5mm solid #000; border-radius: 1.6mm; font-size: 17pt; font-weight: bold; line-height: 10mm; white-space: nowrap; overflow: hidden; }
@@ -94,7 +92,7 @@ SQUARE_CSS = """.label { border-right: 0.2mm dashed #888; border-bottom: 0.2mm d
 
 # Landscape 100×150 stock cut into two 150×50 strips. The QR follows the square template's rule:
 # at 32 mm a 29-module QR has 1.1 mm modules, so its four-module quiet zone is 4.4 mm, and it keeps
-# at least 5 mm clear of the cut lines (its own and the label above's), the code under it and the
+# at least 5 mm clear of the cut lines above and below it, the code under it and the
 # text beside it. The badge sits at the far end of the strip, nowhere near the QR.
 WIDE_HTML = """<div class="wide{% if position %} has-slot{% endif %}{% if behind %} has-behind{% endif %}">
   <img class="qr" src="{{ qr }}">
@@ -110,8 +108,7 @@ WIDE_HTML = """<div class="wide{% if position %} has-slot{% endif %}{% if behind
   </div>
 </div>"""
 
-WIDE_CSS = """.label { border-bottom: 0.2mm dashed #888; }
-.wide { height: 100%; }
+WIDE_CSS = """.wide { height: 100%; }
 .wide .qr { position: absolute; left: 5.5mm; top: 5.5mm; width: 32mm; height: 32mm; }
 .wide .code { position: absolute; left: 3mm; width: 37mm; top: 42.5mm; height: 4mm; line-height: 4mm; text-align: center; font-size: 10pt; letter-spacing: 1.5pt; font-family: "DejaVu Sans Mono", monospace; }
 .wide .text { position: absolute; left: 43mm; right: 5mm; top: 5mm; height: 40mm; overflow: hidden; overflow-wrap: break-word; }
@@ -127,6 +124,9 @@ WIDE_CSS = """.label { border-bottom: 0.2mm dashed #888; }
 .wide .behind .cap { font-size: 7pt; letter-spacing: 0.8pt; text-transform: uppercase; }
 .wide .slot { height: 5mm; line-height: 5mm; font-size: 10.5pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }"""
 
+# The cutting guides between labels on one page are drawn by the page (inventory.labels.page_guides),
+# not here: these templates used to give .label a dashed grey border of their own. Installs seeded
+# before then keep it until `seed_label_templates --reset`, and show both lines until then.
 TEMPLATES = [
     ("100x150-full", "100×150 mm – one large label", 100, 150, 100, 150, FULL_HTML, FULL_CSS),
     ("100x150-3up", "100×150 mm – three 100×50 strips", 100, 150, 100, 50, STRIP_HTML, STRIP_CSS),

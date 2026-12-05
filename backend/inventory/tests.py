@@ -1968,6 +1968,131 @@ class LabelDesignApiTests(TestCase):
             self.assertEqual(post(self.plain, "/api/labels/preview", body).status_code, 403)
 
 
+def _guides(html):
+    """(vertical?, left, top, width, height) in mm of each cutting guide in a page's HTML, in order."""
+    found = re.findall(r'<img class="cut"[^>]*style="left: ([\d.]+)mm; top: ([\d.]+)mm; width: ([\d.]+)mm; height: ([\d.]+)mm"', html)
+    return [(float(h) > float(w), *map(float, (l, t, w, h))) for l, t, w, h in found]
+
+
+class CuttingGuideTests(TestCase):
+    """The faint line between neighbouring labels on one page, drawn by the page for every template."""
+
+    def template(self, pw, ph, lw, lh, html="<b>{{ name }}</b>", css=""):
+        return LabelTemplate(slug="t", name="t", page_width_mm=pw, page_height_mm=ph, label_width_mm=lw,
+                             label_height_mm=lh, html=html, css=css)
+
+    def labels(self, n):
+        return [Label(f"Box {i}", "", "K7M2Q", "https://x.example/box/K7M2Q", "") for i in range(n)]
+
+    def pages(self, html):
+        return html.split('<div class="page">')[1:]
+
+    def test_only_between_labels_and_only_where_both_cells_hold_one(self):
+        from .labels import GUIDE_WIDTH_MM
+
+        half = GUIDE_WIDTH_MM / 2
+        six = self.template(100, 150, 50, 50)  # 2 × 3
+        # A full page: one vertical run down the middle, two horizontal runs across, none on the edges.
+        full, partial = self.pages(render_label_html(six, self.labels(11)))
+        self.assertEqual(_guides(full), [
+            (True, 50 - half, 0, GUIDE_WIDTH_MM, 150),
+            (False, 0, 50 - half, 100, GUIDE_WIDTH_MM),
+            (False, 0, 100 - half, 100, GUIDE_WIDTH_MM),
+        ])
+        # Five labels: the empty sixth cell gets no line beside it or above it.
+        self.assertEqual(_guides(partial), [
+            (True, 50 - half, 0, GUIDE_WIDTH_MM, 100),
+            (False, 0, 50 - half, 100, GUIDE_WIDTH_MM),
+            (False, 0, 100 - half, 50, GUIDE_WIDTH_MM),
+        ])
+        # Every guide lies inside the page, its middle on a line between cells, never on the page's edge.
+        for vertical, left, top, w, h in _guides(full):
+            middle = left + half if vertical else top + half
+            self.assertIn(round(middle, 3), (50.0,) if vertical else (50.0, 100.0))
+            self.assertTrue(0 <= left and left + w <= 100 and 0 <= top and top + h <= 150)
+        # Three strips: lines between them only; one label alone on a page: none, and no guide CSS either way.
+        strips = render_label_html(self.template(100, 150, 100, 50), self.labels(3))
+        self.assertEqual([(v, t) for v, _, t, _, _ in _guides(strips)], [(False, 50 - half), (False, 100 - half)])
+        self.assertEqual(_guides(render_label_html(six, self.labels(1))), [])
+        one_up = render_label_html(self.template(100, 150, 100, 150), self.labels(3))
+        self.assertEqual(_guides(one_up), [])
+        self.assertNotIn("img.cut", one_up)
+
+    def test_designs_get_them_too_and_built_ins_no_longer_draw_their_own(self):
+        designed = LabelTemplate.objects.create(slug="d", **design(elements=[text_el()]))  # 100×150, 100×50 strips
+        self.assertEqual(len(_guides(render_label_html(designed, self.labels(3)))), 2)
+        for slug, name, pw, ph, lw, lh, html, css in TEMPLATES:
+            self.assertNotRegex(css, r"\.label\s*\{[^}]*border", slug)
+
+    @skipUnless(_weasyprint_available(), "WeasyPrint needs Pango")
+    def test_guides_leave_every_label_exactly_where_it_was(self):
+        """Laid out with and without the guides, every box inside every label has the same place and size."""
+        from weasyprint import HTML
+
+        from . import labels as labels_module
+        from .labels import label_url_fetcher
+
+        call_command("seed_label_templates", stdout=StringIO())
+        designed = LabelTemplate.objects.create(slug="d", **design(elements=[text_el()], label_width_mm=50))
+
+        def geometry(template, n):
+            document = HTML(string=render_label_html(template, self.labels(n)), url_fetcher=label_url_fetcher()).render()
+            found = []
+
+            def walk(box, inside):
+                inside = inside or "label" in (box.element.get("class", "").split() if box.element is not None else [])
+                if inside:
+                    found.append((box.element_tag, round(box.position_x, 3), round(box.position_y, 3),
+                                  round(box.width or 0, 3), round(box.height or 0, 3)))
+                for child in getattr(box, "children", []):
+                    walk(child, inside)
+
+            for page in document.pages:
+                walk(page._page_box, False)
+            return found
+
+        for template in [*LabelTemplate.objects.filter(slug__in=[t[0] for t in TEMPLATES]), designed]:
+            n = template.per_page
+            with self.subTest(template=template.slug):
+                with_guides = geometry(template, n)
+                self.assertEqual(len(_guides(render_label_html(template, self.labels(n)))) > 0, n > 1)
+                with mock.patch.object(labels_module, "page_guides", return_value=""), \
+                     mock.patch.object(labels_module, "GUIDE_CSS", ""):
+                    without = geometry(template, n)
+                self.assertGreater(len(without), n)
+                self.assertEqual(with_guides, without)
+
+    @skipUnless(_weasyprint_available(), "WeasyPrint needs Pango")
+    def test_the_guide_survives_a_1_bit_203_dpi_print_as_short_regular_dashes(self):
+        import pypdfium2 as pdfium
+
+        from .labels import render_label_pdf
+
+        pdf = render_label_pdf(self.template(100, 150, 50, 50, html=""), self.labels(6))
+        doc = pdfium.PdfDocument(pdf)
+        image = doc[0].render(scale=203 / 72, fill_color=(255, 255, 255, 255)).to_pil().convert("L")
+        doc.close()
+        dots = image.point(lambda v: 255 if v < 128 else 0).load()  # 1-bit, as a thermal printer's driver thresholds it
+        x0 = round(50 * 203 / 25.4)
+        column = [any(dots[x, y] for x in range(x0 - 3, x0 + 4)) for y in range(40, 360)]
+        widths = {sum(1 for x in range(x0 - 3, x0 + 4) if dots[x, y]) for y in range(40, 360)} - {0}
+        dashes, gaps, run, last = [], [], 0, column[0]
+        for on in column + [not column[-1]]:
+            if on == last:
+                run += 1
+                continue
+            (dashes if last else gaps).append(run)
+            run, last = 1, on
+        dashes, gaps = dashes[1:-1], gaps[1:-1]  # the ends may be cut off
+        self.assertGreater(len(dashes), 15)
+        self.assertLessEqual(widths, {1, 2})  # about one printer dot wide
+        self.assertTrue(all(2 <= d <= 3 for d in dashes), dashes)  # 0.3 mm
+        self.assertTrue(all(11 <= g <= 13 for g in gaps), gaps)  # 1.5 mm
+        # No line along the page's outer edges: at most the end of a guide that runs up to one.
+        self.assertLessEqual(sum(1 for x in (0, 1, image.width - 2, image.width - 1) for y in range(image.height) if dots[x, y]), 8)
+        self.assertLessEqual(sum(1 for y in (0, 1, image.height - 2, image.height - 1) for x in range(image.width) if dots[x, y]), 8)
+
+
 @skipUnless(_weasyprint_available(), "WeasyPrint needs Pango")
 class LabelRenderingSafetyTests(TestCase):
     """Rendering labels only ever loads data: URIs, whatever the template asks for."""
@@ -2069,11 +2194,13 @@ class QrGlyphTests(TestCase):
         sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
         self.assertEqual(sha(qr_data_uri(QR_URLS[0])), "ca51ffdc18009d4da351548c8434a6acab75b512a5c555dd1312ae662cd6484d")
         self.assertEqual(sha(qr_data_uri(QR_URLS[3])), "5b59c6ebec358f7d9b4dfd1f6bffb6ae4bc68ecb60a4c2964429cf333471ac5f")
+        # The multi-up ones changed once since, deliberately: their own dashed borders gave way to the
+        # page's cutting guides (and the CSS for those), which leaves the one-up template's output as it was.
         before = {
             "100x150-full": "2e1f83bc60e8dd456444e679d35b066c09ddb1a6623ec6ec53d2c27ac9090992",
-            "100x150-3up": "58361aac4003bd068ecc1f0671b3963280701d305c1d11eeb0e299934050478a",
-            "100x150-6up": "2d50c15f1a9d1bec21132fc6efa22b8ae1583c06065b6e3049d30720a2c572e5",
-            "150x100-2up": "b0d930868622162d815ad4f44013f1a09151f3a689ba157c4cd2a34647b7dab0",
+            "100x150-3up": "2c975f2844007ac84324da0686999f9046c379d0667871c07644a0eb2de84fe8",
+            "100x150-6up": "ee4f51162c783ac697a468922cf91a7b851831dc2f88e000fd7132eaf91d019a",
+            "150x100-2up": "286d45fad35090c28c9eb44fba372aa7d5b45eac2529cc73fcd2f81f7d37e97c",
         }
         for slug, name, pw, ph, lw, lh, html, css in TEMPLATES:
             template = LabelTemplate(slug=slug, name=name, page_width_mm=pw, page_height_mm=ph,

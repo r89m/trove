@@ -22,6 +22,82 @@ html, body {{ margin: 0; padding: 0; font-family: "DejaVu Sans", Helvetica, Aria
 .label {{ width: {lw}mm; height: {lh}mm; float: left; overflow: hidden; position: relative; }}
 """
 
+# Cutting guides, on pages holding more than one label: drawn over the labels (never taking room from
+# them), centred on the line between two neighbouring labels, and only where both cells hold one.
+# Label stock goes through 203 dpi direct-thermal printers, which print in pure black or not at all:
+# a grey line would be dithered away or come out solid. So the line is black, about one printer dot
+# wide (0.125 mm; a little more so that some dot is always mostly covered, whatever the alignment),
+# and faint because it is mostly gaps: short dashes far apart.
+GUIDE_CSS = """
+.page { position: relative; }
+.page > img.cut { position: absolute; z-index: 2147483647; display: block; margin: 0; padding: 0; border: 0; max-width: none; }
+"""
+GUIDE_WIDTH_MM = 0.18
+GUIDE_DASH_MM = 0.3
+GUIDE_GAP_MM = 1.5
+
+
+def _mm(value) -> str:
+    """A length in mm as CSS/SVG wants it: no exponent, no needless trailing zeros."""
+    return f"{float(value):.3f}".rstrip("0").rstrip(".") or "0"
+
+
+def grid_of(template: LabelTemplate) -> tuple[int, int]:
+    """(columns, rows) of labels on a page, as the floats lay them out (see LabelTemplate.per_page)."""
+    return int(template.page_width_mm // template.label_width_mm), int(template.page_height_mm // template.label_height_mm)
+
+
+def _guide(left, top, length, vertical: bool) -> str:
+    """One run of dashes, `length` mm long, its middle line at (left, top) as an <img> of an SVG."""
+    w, h = (GUIDE_WIDTH_MM, length) if vertical else (length, GUIDE_WIDTH_MM)
+    half = GUIDE_WIDTH_MM / 2
+    x1, y1, x2, y2 = (half, 0, half, length) if vertical else (0, half, length, half)
+    # The pattern starts half a gap in, so no dash sits on a corner where two runs cross.
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{_mm(w)}mm" height="{_mm(h)}mm" viewBox="0 0 {_mm(w)} {_mm(h)}">'
+        f'<line x1="{_mm(x1)}" y1="{_mm(y1)}" x2="{_mm(x2)}" y2="{_mm(y2)}" stroke="#000" stroke-width="{_mm(GUIDE_WIDTH_MM)}" '
+        f'stroke-dasharray="{_mm(GUIDE_DASH_MM)} {_mm(GUIDE_GAP_MM)}" stroke-dashoffset="{_mm(-GUIDE_GAP_MM / 2)}"/></svg>'
+    )
+    left, top = (float(left) - half, float(top)) if vertical else (float(left), float(top) - half)
+    return format_html(
+        '<img class="cut" alt="" src="data:image/svg+xml;base64,{}" style="left: {}mm; top: {}mm; width: {}mm; height: {}mm">',
+        base64.b64encode(svg.encode()).decode("ascii"), _mm(left), _mm(top), _mm(w), _mm(h),
+    )
+
+
+def page_guides(template: LabelTemplate, count: int) -> str:
+    """The cutting guides for a page holding its first `count` labels (filled row by row).
+
+    A line between two cells is drawn only where both hold a label, never along the page's edge;
+    a page of one label has none. Neighbouring stretches of one line are drawn as one run, so its
+    dashes keep an even rhythm.
+    """
+    cols, rows = grid_of(template)
+    lw, lh = float(template.label_width_mm), float(template.label_height_mm)
+    filled = lambda r, c: r * cols + c < count
+    guides = []
+    for c in range(1, cols):  # vertical lines, left of column c
+        r = 0
+        while r < rows:
+            if filled(r, c - 1) and filled(r, c):
+                start = r
+                while r < rows and filled(r, c - 1) and filled(r, c):
+                    r += 1
+                guides.append(_guide(c * lw, start * lh, (r - start) * lh, vertical=True))
+            else:
+                r += 1
+    for r in range(1, rows):  # horizontal lines, above row r
+        c = 0
+        while c < cols:
+            if filled(r - 1, c) and filled(r, c):
+                start = c
+                while c < cols and filled(r - 1, c) and filled(r, c):
+                    c += 1
+                guides.append(_guide(start * lw, r * lh, (c - start) * lw, vertical=False))
+            else:
+                c += 1
+    return "".join(guides)
+
 
 @dataclass
 class Label:
@@ -158,8 +234,11 @@ def render_label_html(template: LabelTemplate, labels: list[Label], used: list[d
     n = template.per_page
     pages = format_html_join(
         "",
-        '<div class="page">{}</div>',
-        ((mark_safe("".join(rendered[i : i + n])),) for i in range(0, len(rendered), n)),
+        '<div class="page">{}{}</div>',
+        (
+            (mark_safe("".join(rendered[i : i + n])), mark_safe(page_guides(template, len(rendered[i : i + n]))))
+            for i in range(0, len(rendered), n)
+        ),
     )
     css = PAGE_CSS.format(
         pw=template.page_width_mm,
@@ -167,6 +246,8 @@ def render_label_html(template: LabelTemplate, labels: list[Label], used: list[d
         lw=template.label_width_mm,
         lh=template.label_height_mm,
     )
+    if n > 1:
+        css += GUIDE_CSS
     return format_html(
         '<!doctype html><html><head><meta charset="utf-8"><style>{}{}</style></head><body>{}</body></html>',
         mark_safe(css),
