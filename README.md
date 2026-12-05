@@ -36,8 +36,10 @@ is in `deploy/`.
 ### First-time server setup
 
 1. Copy `deploy/` to the server, e.g. to `/opt/trove` (only those files; no checkout needed).
-2. `cp .env.example .env` and fill it in: `SECRET_KEY`, `PUBLIC_URL`, `PORT`, `IMAGE_PREFIX`
-   (`ghcr.io/<owner>/<repo>` in lower case), optionally `MCP_TOKEN`. `chmod 600 .env`.
+2. `cp .env.example .env` and fill it in: `SECRET_KEY`, `PUBLIC_URL`, `PORT`, `DATA_DIR`,
+   optionally `MCP_TOKEN`. `chmod 600 .env`. (A fork changes the two `image:` lines in
+   `compose.yaml` to its own images.)
+   Create the data folder (see below).
 3. `docker compose up -d --wait`
 4. Point Nginx Proxy Manager at `http://<server>:<PORT>`. Open the app: the first visit asks you to
    create the admin account. Add further users in Django admin at `/admin/`.
@@ -56,13 +58,20 @@ is in `deploy/`.
 
    Either way it runs as root or a user in the `docker` group.
 
-**Image visibility.** GHCR makes a newly published package **private**, even when the repository is
-public: a package inherits the repository's access permissions but not its visibility. So after the
-first publish, once per image, open the package (`<repo>-api`, then `<repo>-web`) under the repository's
-or your profile's **Packages** → **Package settings** → **Change visibility** → **Public**. Public packages
-cannot be made private again. The alternative is to leave them private and log the server in with a
-classic personal access token that has only `read:packages`:
+**Image visibility.** Packages published by the workflow of a public repository are public, so the
+server needs no login to pull them. If the repository is private, log the server in with a classic
+personal access token that has only `read:packages`:
 `echo <token> | docker login ghcr.io -u <github user> --password-stdin` (as the user that runs `update.sh`).
+
+**The data folder.** The database and photos live in `DATA_DIR` on the host (default `./data` next
+to `compose.yaml`). The api container runs as user 1000, so the folder must be writable by it:
+`mkdir -p <folder> && chown -R 1000:1000 <folder>`.
+
+**Unraid.** Install the Docker Compose Manager plugin, put `compose.yaml` and `.env` in a stack, and
+set `DATA_DIR` to a folder in appdata, e.g. `/mnt/user/appdata/trove`. Keep the appdata share on
+one pool (the usual cache-only setup), as for any app with a database. There is no systemd, so run
+`update.sh` from the User Scripts plugin on a schedule, or fix `IMAGE_TAG` to a commit and update
+by hand.
 
 ### How updates work
 
@@ -84,8 +93,8 @@ maintenance, stop the timer first (`systemctl stop trove-update.timer`).
 Run an update by hand at any time with `./update.sh`. The backups hold the whole inventory, including
 password hashes: they are created readable by their owner only.
 
-The backups cover the database only. Photos live in the `trove-data` volume (`/data/media`);
-back that volume up with the rest of the server.
+The backups cover the database only. Photos live in `DATA_DIR/media`; back that folder up with
+the rest of the server.
 
 ### Rollback
 
@@ -103,9 +112,9 @@ If an update does not come up, `update.sh` prints the steps, with the actual val
 While `IMAGE_TAG` names a commit, `update.sh` leaves that version in place. Set it back to `latest`
 once `main` is fixed.
 
-The data is in two volumes with fixed names, `trove-data` and `trove-static` (prefix:
-`VOLUME_PREFIX`), so it survives updates, re-creating the containers, and moving `deploy/` to another
-directory. Never run `docker compose down -v` on the server: it deletes them.
+The data is a folder on the host (`DATA_DIR`), so it survives updates, re-creating the containers
+and `docker compose down`. The only volume, `static`, holds Django admin's CSS and JS and is
+rewritten on every start.
 
 ## Develop
 

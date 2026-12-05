@@ -5,7 +5,7 @@ name: trove
 
 services:
   api:
-    image: ${IMAGE_PREFIX:?set IMAGE_PREFIX in .env}-api:${IMAGE_TAG:-latest}
+    image: ghcr.io/r89m/trove-api:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
@@ -14,7 +14,7 @@ services:
       MCP_TOKEN: ${MCP_TOKEN:-}
       X_ACCEL_PREFIX: /protected-media
     volumes:
-      - data:/data
+      - ${DATA_DIR:-./data}:/data
       - static:/static
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/auth/session', timeout=5)"]
@@ -26,7 +26,7 @@ services:
       start_interval: 5s
 
   web:
-    image: ${IMAGE_PREFIX:?set IMAGE_PREFIX in .env}-web:${IMAGE_TAG:-latest}
+    image: ghcr.io/r89m/trove-web:${IMAGE_TAG:-latest}
     restart: unless-stopped
     depends_on:
       api:
@@ -34,7 +34,7 @@ services:
     ports:
       - "${PORT:-8080}:80"
     volumes:
-      - data:/data:ro
+      - ${DATA_DIR:-./data}:/data:ro
       - static:/static:ro
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/index.html"]
@@ -44,10 +44,7 @@ services:
       start_period: 30s
       start_interval: 5s
 
-# Fixed names, so the data stays put whatever directory or project name this runs under.
-# Only `docker compose down -v` (or `docker volume rm`) deletes them; never run that here.
+# The data (SQLite database and photos) is a folder on the host, DATA_DIR, so it can be seen and
+# backed up like any other folder. The api container writes to it as user 1000:1000.
 volumes:
-  data: # SQLite database and photos. update.sh backs up the database; back up photos too.
-    name: ${VOLUME_PREFIX:-trove}-data
-  static: # Django admin's CSS and JS, rewritten on every start.
-    name: ${VOLUME_PREFIX:-trove}-static
+  static: # Django admin's CSS and JS, shared with nginx and rewritten on every start. Disposable.
