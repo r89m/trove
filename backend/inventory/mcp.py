@@ -464,8 +464,8 @@ def _origin_ok(origin: str | None) -> bool:
     """Browsers send Origin; a page on another site must not reach this (DNS rebinding)."""
     if origin is None:
         return True  # not a browser: MCP clients, curl
-    public = urlsplit(settings.PUBLIC_URL)
-    return origin.rstrip("/").lower() == f"{public.scheme}://{public.netloc}".lower()
+    allowed = {f"{u.scheme}://{u.netloc}".lower() for u in map(urlsplit, [settings.PUBLIC_URL, *settings.EXTRA_ORIGINS])}
+    return origin.rstrip("/").lower() in allowed
 
 
 def _authorised(request) -> bool:

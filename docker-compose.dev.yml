@@ -1,0 +1,83 @@
+# Development stack on a local copy of the server's real data: see "Developing with real data" in the
+# README. The working tree is built as in compose.yaml, but the data is the folder dev-data/current
+# (made by scripts/pull-data.sh) instead of the `data` volume. Nothing here connects to the server: the
+# copy only ever flows server -> this machine.
+#
+#   devserver up                                                       https://web-<worktree>.trove.dev.localhost
+#   docker compose -f docker-compose.dev.yml up -d --build --wait     http://localhost:8089 (REALDATA_PORT)
+#
+# The DEVSERVER_* variables come from devserver; without it the defaults apply.
+#
+# PUBLIC_URL (what QR codes and share links encode) is the server's own, as pulled, so label previews
+# match what is printed and labels are not flagged out of date. TROVE_DEV_PUBLIC_URL changes that:
+# "dev" for this stack's own address, "lan" for devserver's network address, or any URL.
+name: trove-dev
+
+services:
+  api:
+    build: ./backend
+    environment:
+      # Not a secret: this stack only ever holds a copy, on this machine.
+      SECRET_KEY: ${TROVE_DEV_SECRET_KEY:-dev-only-not-secret-local-copy-of-real-data}
+      TROVE_DEV_PUBLIC_URL: ${TROVE_DEV_PUBLIC_URL:-pulled}
+      TROVE_DEV_URL: ${DEVSERVER_URL_WEB:-http://localhost:${REALDATA_PORT:-8089}}
+      TROVE_DEV_LAN_URL: ${DEVSERVER_LAN_URL_WEB:-}
+      # Sign-in from this stack's addresses (and the network one, when exposed), besides PUBLIC_URL's.
+      EXTRA_ORIGINS: ${DEVSERVER_ORIGINS_WEB:-http://localhost:${REALDATA_PORT:-8089}}
+      ALLOWED_HOSTS: ${DEVSERVER_HOSTS_WEB:-*},localhost,127.0.0.1
+      # https-only cookies behind devserver's https proxy; empty (off) on plain http.
+      SECURE_COOKIES: ${DEVSERVER_URL_WEB:+1}
+      MCP_TOKEN: ${TROVE_DEV_MCP_TOKEN:-}
+      TZ: ${TZ:-Europe/London}
+      X_ACCEL_PREFIX: /protected-media
+    command:
+      - sh
+      - -c
+      - |
+        pulled=$$(sed -n 's/^public_url=//p' /data/.pulled 2>/dev/null)
+        case $$TROVE_DEV_PUBLIC_URL in
+        pulled)
+          if [ -z "$$pulled" ]; then
+            echo "No pulled data in dev-data/current: run scripts/pull-data.sh <ssh-target> first." >&2
+            exit 1
+          fi
+          PUBLIC_URL=$$pulled ;;
+        dev) PUBLIC_URL=$$TROVE_DEV_URL ;;
+        lan) PUBLIC_URL=$${TROVE_DEV_LAN_URL:?only devserver gives a network address} ;;
+        *) PUBLIC_URL=$$TROVE_DEV_PUBLIC_URL ;;
+        esac
+        export PUBLIC_URL
+        echo "PUBLIC_URL is $$PUBLIC_URL"
+        exec ./entrypoint.sh
+    volumes:
+      - ./dev-data/current:/data
+      - static:/static
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/auth/session', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # Starting runs migrations and embeds anything new for search, which can take a while.
+      start_period: 300s
+      start_interval: 2s
+
+  web:
+    build: ./frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${REALDATA_PORT:-8089}:80"
+    volumes:
+      - ./dev-data/current:/data:ro
+      - static:/static:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/index.html"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+
+volumes:
+  static: # Django admin's CSS and JS, rewritten on every start. Disposable.

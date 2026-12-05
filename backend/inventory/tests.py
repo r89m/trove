@@ -4,16 +4,18 @@ import json
 import re
 import tempfile
 from io import BytesIO, StringIO
+from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
 
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.models import Session
 from django.core.exceptions import ValidationError
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import IntegrityError, transaction
 from unittest import skipUnless
 
-from django.test import Client, TestCase, TransactionTestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from PIL import Image
 from segno import consts as qr_consts
 
@@ -1156,6 +1158,16 @@ class McpTests(TestCase):
         self.assertEqual(r.status_code, 403)
         r = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, {"Origin": "https://storage.example.com"})
         self.assertEqual(r.status_code, 200)
+        r = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, {"Origin": "https://web-x.trove.dev.localhost"})
+        self.assertEqual(r.status_code, 403)
+
+    @override_settings(EXTRA_ORIGINS=["https://web-x.trove.dev.localhost", "https://192.168.1.5:20001"])
+    def test_extra_origins_are_accepted_too(self):
+        for origin in ("https://storage.example.com", "https://web-x.trove.dev.localhost", "https://192.168.1.5:20001"):
+            r = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, {"Origin": origin})
+            self.assertEqual(r.status_code, 200, origin)
+        r = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, {"Origin": "https://evil.example"})
+        self.assertEqual(r.status_code, 403)
 
     def test_get_and_delete_are_405_and_trailing_slash_does_not_redirect(self):
         auth = {"Authorization": f"Bearer {MCP_TOKEN}"}
@@ -2360,3 +2372,83 @@ class QrGlyphPrintTests(TestCase):
                     png, _, _ = first_page_png(render_label_pdf(single, [label]), max_px=1200)
                     found = zxingcpp.read_barcodes(Image.open(BytesIO(png)))
                     self.assertEqual([r.text for r in found], [label.url])
+
+
+class PrepareDevCopyTests(TestCase):
+    """scripts/pull-data.sh runs prepare_dev_copy on a pulled copy of the real data."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.password_file = Path(self.dir.name) / ".dev-login"
+        self.real = get_user_model().objects.create_user("alice", password="alice-real-password")
+        self.real_hash = self.real.password
+        Client().force_login(self.real)
+
+    def run_command(self, *args):
+        call_command("prepare_dev_copy", "--password-file", str(self.password_file), *args, stdout=StringIO())
+
+    @override_settings(DEBUG=False)
+    def test_refuses_without_debug_or_the_guard_flag(self):
+        with self.assertRaises(CommandError):
+            self.run_command()
+        self.assertEqual(Session.objects.count(), 1)
+        self.assertFalse(get_user_model().objects.filter(username="dev").exists())
+        self.assertFalse(self.password_file.exists())
+
+    @override_settings(DEBUG=False)
+    def test_signs_everyone_out_and_adds_a_dev_superuser(self):
+        self.run_command("--i-know-this-is-a-copy")
+        self.assertEqual(Session.objects.count(), 0)
+        self.real.refresh_from_db()
+        self.assertEqual(self.real.password, self.real_hash)  # real users are left as they were
+        dev = get_user_model().objects.get(username="dev")
+        self.assertTrue(dev.is_superuser and dev.is_staff and dev.is_active)
+        password = self.password_file.read_text().strip()
+        self.assertTrue(dev.check_password(password))
+        self.assertEqual(self.password_file.stat().st_mode & 0o777, 0o600)
+
+    @override_settings(DEBUG=True)
+    def test_with_debug_on_it_runs_and_resets_the_password_each_time(self):
+        self.run_command()
+        first = self.password_file.read_text().strip()
+        dev = get_user_model().objects.get(username="dev")
+        dev.is_superuser = False
+        dev.save()
+        self.run_command()
+        second = self.password_file.read_text().strip()
+        self.assertNotEqual(first, second)
+        dev.refresh_from_db()
+        self.assertTrue(dev.is_superuser and dev.check_password(second))
+        self.assertEqual(get_user_model().objects.filter(username="dev").count(), 1)
+
+
+class SettingsFromEnvironmentTests(SimpleTestCase):
+    """EXTRA_ORIGINS and SECURE_COOKIES are for local copies; unset, production behaves as before."""
+
+    def settings_with(self, **env):
+        import os
+        import subprocess
+        import sys
+
+        from django.conf import settings
+
+        base = {k: v for k, v in os.environ.items() if k not in ("EXTRA_ORIGINS", "SECURE_COOKIES", "PUBLIC_URL", "DEBUG")}
+        code = ("import json, config.settings as s; print(json.dumps([s.CSRF_TRUSTED_ORIGINS, s.EXTRA_ORIGINS, "
+                "s.SESSION_COOKIE_SECURE, s.CSRF_COOKIE_SECURE]))")
+        out = subprocess.run([sys.executable, "-c", code], cwd=settings.BASE_DIR, env={**base, "SECRET_KEY": "x", **env},
+                             capture_output=True, text=True, check=True).stdout
+        return json.loads(out)
+
+    def test_unset_means_public_url_only_and_cookies_follow_its_scheme(self):
+        self.assertEqual(self.settings_with(PUBLIC_URL="https://trove.example.com/"),
+                         [["https://trove.example.com"], [], True, True])
+        self.assertEqual(self.settings_with(PUBLIC_URL="http://localhost:8088"), [["http://localhost:8088"], [], False, False])
+
+    def test_extra_origins_and_secure_cookies(self):
+        self.assertEqual(
+            self.settings_with(PUBLIC_URL="https://trove.example.com", SECURE_COOKIES="",
+                               EXTRA_ORIGINS="https://web-x.trove.dev.localhost/, https://192.168.1.5:20001,"),
+            [["https://trove.example.com", "https://web-x.trove.dev.localhost", "https://192.168.1.5:20001"],
+             ["https://web-x.trove.dev.localhost", "https://192.168.1.5:20001"], False, False])
+        self.assertEqual(self.settings_with(PUBLIC_URL="http://localhost:8089", SECURE_COOKIES="1")[2:], [True, True])

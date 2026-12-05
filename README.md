@@ -131,6 +131,120 @@ After changing the API, regenerate the schema and the Angular client:
 
 Tests: `cd backend && DEBUG=1 uv run python manage.py test`
 
+## Developing with real data
+
+To build and try a change against the real inventory, pull a copy of the server's data to this
+machine and run the working tree on that copy.
+
+**One way only.** `scripts/pull-data.sh` only reads from the server: there is no command, flag or
+code path that writes to it. On the server it does nothing but read, plus create and delete one
+temporary file inside the api container (the database snapshot, `/tmp/trove-pull-*.sqlite3`).
+Whatever you then do to the copy, migrations from a feature branch included, never goes back.
+
+**Privacy.** `dev-data/` holds real personal data, photos and password hashes. It is git-ignored,
+outside both Docker build contexts, and readable by you only (mode 700). Do not copy it elsewhere.
+
+### Once
+
+1. An ssh key that logs in to the server without a password prompt. On Unraid the user is
+   `root`; recent Unraid versions take the public key under *Users › root › SSH authorized keys*
+   (keys put straight into `/root/.ssh` are lost on reboot). Check that `ssh root@tower true` works
+   without asking anything.
+2. Optionally, `scripts/.pull-data.env` (git-ignored), so the target need not be typed:
+
+       TROVE_SSH=root@tower
+       # TROVE_CONTAINER=trove-api-1      the api container (the default suits deploy/compose.yaml)
+       # TROVE_SSH_OPTS=-p 2222           extra ssh options
+       # TROVE_DOCKER=docker              the docker command on the server
+
+   The environment variables of the same names work too, and win.
+
+### Pull
+
+    scripts/pull-data.sh root@tower           # or just scripts/pull-data.sh with TROVE_SSH set
+    scripts/pull-data.sh --dry-run root@tower # row counts and photo sizes only; nothing written
+
+It takes a consistent snapshot of the database with SQLite's online backup API inside the running
+api container (as `deploy/update.sh` does; safe while the app is in use), integrity-checks it there,
+streams it and the photos (`/data/media`, as a tar) over the one ssh connection, and checks the
+database's checksum and integrity again here. Then, on the copy only, it signs everyone out (deletes
+all sessions) and creates a local superuser `dev` with a random password. Real users stay as they
+are, password hashes included; nobody needs a real password to work on the copy.
+
+What is copied: the whole database and every photo, and the server's `PUBLIC_URL` (that one setting
+only). What is not: `SECRET_KEY`, `MCP_TOKEN` and the rest of the server's `.env`, and the backups.
+
+It ends with a summary (counts of locations, boxes, items, photos and users). The data lands in:
+
+| Folder | Holds |
+|---|---|
+| `dev-data/pulled/` | the data as pulled, never run on |
+| `dev-data/current/` | a working copy of it (an APFS clone on macOS: instant, no extra space), what the stack runs on |
+| `dev-data/previous/` | the pull before (one generation) |
+
+A pull that fails or is interrupted leaves all three as they were. If a dev stack is running on the
+copy, it is stopped for the swap and started again afterwards.
+
+### Run the working tree on it
+
+With [devserver](https://github.com/hypervisionsurgical/devserver), which finds
+`docker-compose.dev.yml` and `devserver.toml`:
+
+    devserver up              # https://web-<worktree>.trove.dev.localhost
+    devserver run login       # where the dev password is
+    devserver down
+
+Without it, the same compose file on a plain port (`REALDATA_PORT`, default 8089):
+
+    scripts/dev.sh up         # docker compose -f docker-compose.dev.yml up -d --build --wait
+    scripts/dev.sh logs api
+    scripts/dev.sh down
+
+Either way it builds the working tree, runs its migrations on `dev-data/current`, and has a fixed,
+non-secret `SECRET_KEY` and no MCP endpoint (set `TROVE_DEV_MCP_TOKEN` for one). It is a separate
+Compose project with its own data, so the default stack (`docker compose up`, its `data` volume)
+is untouched; just do not run the devserver and plain versions at once, as both use `dev-data/current`.
+
+Sign in as **dev** with the password in `dev-data/current/.dev-login`. `devserver run new-login`
+(or `scripts/dev.sh login --new`) signs everyone out and makes a new one.
+
+**PUBLIC_URL.** The stack uses the server's own `PUBLIC_URL`, so QR codes and label previews are
+exactly what the server would print, and labels are not all flagged "out of date" merely because the
+address differs. The trade-off: links and QR codes on labels and share links made on the copy point
+at the real server. To use the stack's own address instead, start it with `TROVE_DEV_PUBLIC_URL=dev`
+(`lan` for devserver's network address, or any URL); every printed label then shows as out of date.
+Signing in works at the stack's own addresses either way (`EXTRA_ORIGINS`, fed from devserver's
+`DEVSERVER_ORIGINS_WEB`).
+
+### Reset, re-pull
+
+    scripts/dev.sh reset              # devserver run reset
+    scripts/dev.sh reset --previous   # back to the pull before
+    scripts/pull-data.sh              # devserver run pull [-- root@tower]
+
+`reset` throws away everything done to the copy, migrations of a feature branch included, by making
+`dev-data/current` a fresh clone of `dev-data/pulled`: instant, no new pull. A running stack is
+restarted on it and runs its migrations again. A new pull replaces `pulled/`, keeps the one before
+as `previous/`, and replaces `current/` (anything done to the old working copy is gone).
+
+### Worktrees
+
+`dev-data/` belongs to its worktree, so a new worktree has none. Pull there, or reuse another
+worktree's pull (cloned, so it costs no space on macOS):
+
+    scripts/dev.sh clone-from ../storage        # devserver run clone-data -- ../storage
+
+Each worktree then runs its own stack on its own copy, side by side under devserver.
+
+### On a phone
+
+The scanner needs the camera, and a phone allows that only over https. `devserver expose` serves the
+stack at `https://<this machine's IP>:<port>` on the local network for an hour; the phone must trust
+devserver's certificate once (open `http://<this machine's IP>:8090/` on it and follow the steps).
+Sign-in works at that address too. The app's own scanner reads a label's code whatever host its QR
+code names, so real printed labels scan into the copy; the phone's camera app would open the real
+server instead.
+
 ## Search
 
 The home page searches box names, descriptions and codes, location names, and every contents

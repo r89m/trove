@@ -1,0 +1,29 @@
+# devserver runs docker-compose.dev.yml: the working tree on a local copy of the server's real data.
+# See "Developing with real data" in the README.
+[project]
+name = "trove"
+
+[tasks.pull]
+description = "Pull a fresh copy of the server's data (target from TROVE_SSH, scripts/.pull-data.env, or `-- root@tower`)"
+run = "scripts/pull-data.sh"
+
+[tasks.reset]
+description = "Throw away changes to the copy, migrations included: back to the data as pulled"
+run = "scripts/dev.sh reset"
+
+[tasks.clone-data]
+description = "Use the data pulled in another worktree: devserver run clone-data -- ../other-worktree"
+run = "scripts/dev.sh clone-from"
+
+[tasks.login]
+description = "How to sign in to the copy"
+run = "scripts/dev.sh login"
+
+[tasks.new-login]
+description = "Sign everyone out of the copy and give dev a new password"
+service = "api"
+run = "python manage.py prepare_dev_copy --i-know-this-is-a-copy"
+
+[tasks.init]
+description = "Pull, start, and say how to sign in"
+steps = ["pull", "up", "login"]

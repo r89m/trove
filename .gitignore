@@ -3,3 +3,5 @@
 backups/
 .update.lock
 .idea/
+dev-data/
+scripts/.pull-data.env

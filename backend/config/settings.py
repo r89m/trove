@@ -19,12 +19,17 @@ if not SECRET_KEY:
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "http://localhost:4200").rstrip("/")
 
 ALLOWED_HOSTS = [h for h in os.environ.get("ALLOWED_HOSTS", "*").split(",") if h]
-CSRF_TRUSTED_ORIGINS = [PUBLIC_URL]
+# Further addresses the app is also reached at, comma-separated, e.g. a local dev proxy's (see
+# docker-compose.dev.yml). Sign-in and the MCP endpoint's Origin check accept them besides PUBLIC_URL.
+EXTRA_ORIGINS = [o.strip().rstrip("/") for o in os.environ.get("EXTRA_ORIGINS", "").split(",") if o.strip()]
+CSRF_TRUSTED_ORIGINS = [PUBLIC_URL, *EXTRA_ORIGINS]
 
 # Bearer token for the read-only MCP server at /api/mcp (inventory/mcp.py). Unset: no endpoint.
 MCP_TOKEN = os.environ.get("MCP_TOKEN", "").strip()
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
-SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = PUBLIC_URL.startswith("https://")
+# Cookies are https-only when PUBLIC_URL is https. SECURE_COOKIES overrides that, for a local copy that
+# keeps the server's https PUBLIC_URL but is reached some other way (plain http, or a dev proxy's https).
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = env_bool("SECURE_COOKIES", PUBLIC_URL.startswith("https://"))
 SESSION_COOKIE_AGE = 60 * 60 * 24 * 90
 
 # Names Angular's HttpClient looks for by default, so the SPA needs no CSRF code.
