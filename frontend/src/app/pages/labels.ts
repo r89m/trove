@@ -3,7 +3,7 @@ import { RouterLink } from '@angular/router';
 import { Api } from '../api/api';
 import { labelsToPrint, listBoxes, listLocations } from '../api/functions';
 import { BoxSummary, LabelToPrintOut, LocationOut } from '../api/models';
-import { LabelPrint, SuggestedTemplate } from '../components/label-print';
+import { LabelPrint, NoDefault, SuggestedTemplate } from '../components/label-print';
 import { reasons } from '../components/label-status';
 import { Session } from '../session';
 
@@ -14,6 +14,9 @@ interface PrintGroup {
   locations: string[];
   suggested: SuggestedTemplate | null;
 }
+
+/** Said in a group of labels to reprint that were never printed and have no default. */
+const NO_DEFAULT: NoDefault = { text: 'No default label set for these.' };
 
 @Component({
   imports: [LabelPrint, RouterLink],
@@ -86,7 +89,7 @@ interface PrintGroup {
           @for (g of groups(); track g.key) {
             <div class="group">
               <span class="muted">{{ g.boxes.length + g.locations.length }} selected</span>
-              <app-label-print [boxes]="g.boxes" [locations]="g.locations" [suggested]="g.suggested" [collapsedPreview]="true" (printed)="loadNeeds()" />
+              <app-label-print [boxes]="g.boxes" [locations]="g.locations" [suggested]="g.suggested" [noDefault]="noDefaultGroup" [collapsedPreview]="true" (printed)="loadNeeds()" />
             </div>
           }
         </div>
@@ -96,7 +99,7 @@ interface PrintGroup {
     }
 
     <div class="card stack">
-      <app-label-print #main [boxes]="boxCodes()" [locations]="locationCodes()" [suggested]="suggested()" />
+      <app-label-print #main [boxes]="boxCodes()" [locations]="locationCodes()" [suggested]="suggested()" [noDefault]="noDefault()" />
       <span class="muted">{{ count() }} selected · {{ pages() }} {{ pages() === 1 ? 'page' : 'pages' }}</span>
     </div>
 
@@ -168,11 +171,17 @@ export class LabelsPage {
   protected count = computed(() => this.boxSel().size + this.locSel().size);
   protected pages = computed(() => Math.ceil(this.count() / this.printer().perPage()));
 
-  /** The default template of everything selected, when they all have the same one. */
-  protected suggested = computed<SuggestedTemplate | null>(() => {
-    const byId = new Map(this.locations().map((l) => [l.id, l]));
-    // The location setting the default for things directly inside `id`: it, or the nearest above.
-    const from = (id: number | null): LocationOut | null => {
+  protected noDefaultGroup = NO_DEFAULT;
+  private byId = computed(() => new Map(this.locations().map((l) => [l.id, l])));
+  /** Where each selected label's thing is: a box's location, a location's parent (null for none). */
+  private places = computed(() => [
+    ...this.boxes().filter((b) => this.boxSel().has(b.code)).map((b) => b.location_id),
+    ...this.locations().filter((l) => this.locSel().has(l.code)).map((l) => l.parent_id),
+  ]);
+  /** For each selected label, the location setting its default: where it is, or the nearest above; null for none. */
+  private sources = computed(() => {
+    const byId = this.byId();
+    return this.places().map((id) => {
       const seen = new Set<number>();
       let l = id === null ? undefined : byId.get(id);
       while (l && !seen.has(l.id)) {
@@ -181,15 +190,29 @@ export class LabelsPage {
         l = l.parent_id === null ? undefined : byId.get(l.parent_id);
       }
       return null;
-    };
-    const sources = [
-      ...this.boxes().filter((b) => this.boxSel().has(b.code)).map((b) => from(b.location_id)),
-      ...this.locations().filter((l) => this.locSel().has(l.code)).map((l) => from(l.parent_id)),
-    ];
+    });
+  });
+
+  /** The default template of everything selected, when they all have the same one. */
+  protected suggested = computed<SuggestedTemplate | null>(() => {
+    const sources = this.sources();
     const first = sources[0];
     if (!first || sources.some((s) => s?.default_label_template !== first.default_label_template)) return null;
     const names = new Set(sources.map((s) => s!.name));
     return { template: first.default_label_template!, location_name: names.size === 1 ? first.name : 'everything selected' };
+  });
+
+  /** Why nothing is preselected for what is selected, when something is. */
+  protected noDefault = computed<NoDefault | null>(() => {
+    const sources = this.sources();
+    if (!sources.length || this.suggested()) return null;
+    if (sources.some((s) => s)) return { text: 'The selected labels have different default labels.' };
+    const places = new Set(this.places());
+    const only = places.size === 1 ? [...places][0] : null;
+    const place = only === null ? undefined : this.byId().get(only);
+    if (place) return { text: 'No default label set for', location: { name: place.name, code: place.code } };
+    // Boxes in no location, rooms (their own label), or several places.
+    return { text: places.size === 1 ? 'No default label: not inside a location.' : 'No default label set for where these are.' };
   });
 
   // Needs reprinting: outdated labels first, then those never printed; ticked by "type:code".

@@ -8,7 +8,7 @@ import {
 import { BoxSummary, LabelTemplateOut, LocationDetail, LocationIn, LocationOut, SlotOut } from '../api/models';
 import { BoxCard } from '../components/box-card';
 import { ContentsCard } from '../components/contents-card';
-import { LabelPrint } from '../components/label-print';
+import { LabelPrint, NoDefault } from '../components/label-print';
 import { LabelStatusDetail, LabelStatusLine } from '../components/label-status';
 import { PhotoGallery } from '../components/photo-gallery';
 import { PhotoUpload } from '../components/photo-upload';
@@ -146,13 +146,13 @@ const RENAMED = new Map<string, Tab>([['labels', 'settings']]);
             <h2>Label</h2>
             <p class="muted">Stick it on the shelf or unit; scanning it opens this page.</p>
             <app-label-status-detail [status]="l.label_status" />
-            <app-label-print [locations]="[l.code]" [suggested]="l.label_default" (printed)="reload()" />
+            <app-label-print [locations]="[l.code]" [suggested]="l.label_default" [noDefault]="ownNoDefault()" (printed)="reload()" />
           </div>
 
           @if (l.slots.length) {
             <div class="card stack">
               <h2>Print labels for everything here</h2>
-              <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" [suggested]="l.contents_label_default" (printed)="reload()" />
+              <app-label-print [boxes]="slotBoxCodes()" [locations]="slotLocationCodes()" [suggested]="l.contents_label_default" [noDefault]="contentsNoDefault()" (printed)="reload()" />
             </div>
           }
 
@@ -205,6 +205,22 @@ export class LocationPage {
   protected layoutError = signal('');
   protected templateError = signal('');
   protected parent = computed(() => this.all().find((l) => l.id === this.location()?.parent_id));
+  /**
+   * Why nothing is preselected for this location's own label: its default comes from where it is
+   * (a location's own default is for what is inside it), and nothing there sets one.
+   */
+  protected ownNoDefault = computed<NoDefault | null>(() => {
+    const l = this.location();
+    if (!l || l.label_default) return null;
+    const p = this.parent();
+    return p ? { text: 'No default label set for', location: { name: p.name, code: p.code } } : null;
+  });
+  /** Why nothing is preselected for the labels of everything here: neither here nor above sets a default. */
+  protected contentsNoDefault = computed<NoDefault | null>(() => {
+    const l = this.location();
+    // This page's own setting is just below, so no link.
+    return l && !l.contents_label_default ? { text: 'No default label set for things in here: choose one below.' } : null;
+  });
   protected siblings = computed(() =>
     this.all().filter((l) => l.parent_id === this.location()?.parent_id && l.id !== this.location()?.id),
   );

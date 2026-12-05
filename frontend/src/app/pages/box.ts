@@ -8,7 +8,7 @@ import { BoxDetail, LocationOut, ShareOut } from '../api/models';
 import { errorText } from '../session';
 import { BoxPlacement } from '../components/box-placement';
 import { ContentsCard } from '../components/contents-card';
-import { LabelPrint } from '../components/label-print';
+import { LabelPrint, NoDefault } from '../components/label-print';
 import { LabelStatusDetail, LabelStatusLine } from '../components/label-status';
 import { PageTab, PageTabs, tabFor } from '../components/page-tabs';
 import { PhotoGallery } from '../components/photo-gallery';
@@ -109,7 +109,7 @@ type Tab = (typeof TABS)[number]['id'];
             <h2>Label</h2>
             <p class="muted">Stick it on the box; scanning it opens this page.</p>
             <app-label-status-detail [status]="b.label_status" />
-            <app-label-print [boxes]="[b.code]" [suggested]="b.label_default" (printed)="run(reload)" />
+            <app-label-print [boxes]="[b.code]" [suggested]="b.label_default" [noDefault]="noDefault()" (printed)="run(reload)" />
           </div>
 
           <div class="card">
@@ -150,6 +150,14 @@ export class BoxPage {
   protected box = signal<BoxDetail | null>(null);
   protected locations = signal<LocationOut[]>([]);
   protected location = computed(() => this.locations().find((l) => l.id === this.box()?.location_id));
+  /** Why no template is preselected for the label, when none is: nothing up its location chain sets one. */
+  protected noDefault = computed<NoDefault | null>(() => {
+    const box = this.box();
+    if (!box || box.label_default) return null;
+    if (box.location_id === null) return { text: 'No location set, so no default label.' };
+    const l = this.location();
+    return l ? { text: 'No default label set for', location: { name: l.name, code: l.code } } : null;
+  });
   protected owner = computed(() => ({ type: 'box' as const, code: this.code() }));
   protected shares = signal<ShareOut[]>([]);
   protected error = signal('');

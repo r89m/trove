@@ -1,6 +1,7 @@
 import { Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { Api } from '../api/api';
 import { listLabelTemplates } from '../api/functions';
 import { LabelDefaultOut, LabelTemplateOut } from '../api/models';
@@ -20,6 +21,15 @@ export function labelPdfUrl(template: string, boxes: string[], locations: string
  */
 export type SuggestedTemplate = Pick<LabelDefaultOut, 'template' | 'location_name'> & { note?: string };
 
+/**
+ * Why nothing is preselected, said under the select when there is no suggestion: `text`, then the
+ * location where a default could be set (linked to its Settings tab), if there is one.
+ */
+export interface NoDefault {
+  text: string;
+  location?: { name: string; code: string };
+}
+
 /** How long after opening the PDF to assume it has been fetched, if the page never loses focus. */
 const PRINTED_AFTER_MS = 2500;
 /** How long coming back to the page still counts as coming back from the PDF. */
@@ -28,10 +38,10 @@ const WAIT_FOR_RETURN_MS = 5 * 60_000;
 /** Template picker plus a button that opens the label PDF for the given boxes and locations. */
 @Component({
   selector: 'app-label-print',
-  imports: [FormsModule, LabelPreview, NgTemplateOutlet],
+  imports: [FormsModule, LabelPreview, NgTemplateOutlet, RouterLink],
   template: `
     <div class="row">
-      <select class="grow" [ngModel]="template()" (ngModelChange)="template.set($event)" aria-label="Label template">
+      <select class="grow" [ngModel]="template()" (ngModelChange)="pick($event)" aria-label="Label template">
         @for (t of templates(); track t.slug) {
           <option [value]="t.slug">{{ t.name }}</option>
         }
@@ -44,6 +54,13 @@ const WAIT_FOR_RETURN_MS = 5 * 60_000;
           {{ s.note ?? 'Default for ' + s.location_name }}
         } @else {
           {{ s.note ?? 'Default for ' + s.location_name }}: {{ nameOf(s.template) }}
+        }
+      </div>
+    } @else if (noDefault(); as n) {
+      <div class="muted hint">
+        {{ n.text }}
+        @if (n.location; as l) {
+          <a [routerLink]="['/location', l.code]" [queryParams]="{ tab: 'settings' }">{{ l.name }}</a>
         }
       </div>
     }
@@ -73,13 +90,21 @@ const WAIT_FOR_RETURN_MS = 5 * 60_000;
 export class LabelPrint {
   readonly boxes = input<string[]>([]);
   readonly locations = input<string[]>([]);
-  /** Preselected when given (it can still be changed); without one the first template is. */
+  /**
+   * Preselected when given, and again whenever it changes, until a template is picked by hand.
+   * Without one the first template is (also when a suggestion goes away), so a template left over
+   * from an earlier suggestion never looks like a default.
+   */
   readonly suggested = input<SuggestedTemplate | null>(null);
+  /** Shown instead of the suggestion's hint when there is none, saying why. */
+  readonly noDefault = input<NoDefault | null>(null);
   /** Put the preview behind a "Preview" disclosure (fetched only when opened), for pages with several. */
   readonly collapsedPreview = input(false);
   protected readonly previewOpen = signal(false);
   readonly templates = signal<LabelTemplateOut[]>([]);
   readonly template = signal('');
+  /** Whether the template was picked by hand, which suggestions then leave alone. */
+  private picked = false;
   // By slug, so reloading the same box or location does not undo a template picked by hand.
   private suggestedSlug = computed(() => this.suggested()?.template ?? null);
   /**
@@ -110,10 +135,16 @@ export class LabelPrint {
       const templates = this.templates();
       const slug = this.suggestedSlug();
       untracked(() => {
-        if (slug && templates.some((t) => t.slug === slug)) this.template.set(slug);
-        else if (!templates.some((t) => t.slug === this.template())) this.template.set(templates[0]?.slug ?? '');
+        const exists = (s: string | null) => !!s && templates.some((t) => t.slug === s);
+        if (this.picked && exists(this.template())) return;
+        this.template.set(exists(slug) ? slug! : (templates[0]?.slug ?? ''));
       });
     });
+  }
+
+  protected pick(slug: string) {
+    this.picked = true;
+    this.template.set(slug);
   }
 
   open() {
