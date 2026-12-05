@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <title>{% if share.box %}{{ share.box.name }}{% else %}Storage{% endif %}</title>
+  <title>{% if share.box %}{{ share.box.name }}{% else %}Trove{% endif %}</title>
   <style>
     :root { color-scheme: light dark; }
     body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 720px; padding: 16px; line-height: 1.4; }
@@ -19,7 +19,7 @@
   </style>
 </head>
 <body>
-  <h1>{% if share.box %}{{ share.box.name }}{% else %}Storage{% endif %}</h1>
+  <h1>{% if share.box %}{{ share.box.name }}{% else %}Trove{% endif %}</h1>
   {% if not share.box %}
     <form method="get"><input type="search" name="q" value="{{ q }}" placeholder="Search boxes and contents"></form>
   {% endif %}

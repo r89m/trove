@@ -57,7 +57,7 @@ class Api(NinjaAPI):
         return operation.view_func.__name__
 
 
-api = Api(title="Storage Manager", version="0.1.0", auth=django_auth)
+api = Api(title="Trove", version="0.1.0", auth=django_auth)
 
 
 # ---------------------------------------------------------------- schemas

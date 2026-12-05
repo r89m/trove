@@ -11,7 +11,7 @@ export interface ScannedLabel {
 }
 
 /**
- * The thing a label's QR code points at. Labels hold a link such as https://storage.example.com/box/K7M2Q;
+ * The thing a label's QR code points at. Labels hold a link such as https://trove.example.com/box/K7M2Q;
  * any host is accepted, since labels printed under an old address still name the right thing.
  */
 export function parseLabel(text: string): ScannedLabel | null {

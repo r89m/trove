@@ -1,4 +1,4 @@
-"""Settings for the storage manager. Everything deployment-specific comes from the environment."""
+"""Settings for Trove, a household storage manager. Everything deployment-specific comes from the environment."""
 import os
 import sys
 from pathlib import Path
@@ -15,7 +15,7 @@ SECRET_KEY = os.environ.get("SECRET_KEY", "dev-only-insecure-key" if DEBUG else 
 if not SECRET_KEY:
     raise RuntimeError("SECRET_KEY must be set when DEBUG is off")
 
-# The address people (and QR codes) use to reach the app, e.g. https://storage.example.com
+# The address people (and QR codes) use to reach the app, e.g. https://trove.example.com
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "http://localhost:4200").rstrip("/")
 
 ALLOWED_HOSTS = [h for h in os.environ.get("ALLOWED_HOSTS", "*").split(",") if h]

@@ -1,7 +1,7 @@
 # The home server's stack: the same two containers as ../compose.yaml, but pulled ready-built
 # from GitHub Container Registry instead of built from source. update.sh keeps them current.
 # Settings come from .env next to this file (copy .env.example).
-name: storage
+name: trove
 
 services:
   api:
@@ -48,6 +48,6 @@ services:
 # Only `docker compose down -v` (or `docker volume rm`) deletes them; never run that here.
 volumes:
   data: # SQLite database and photos. update.sh backs up the database; back up photos too.
-    name: ${VOLUME_PREFIX:-storage}-data
+    name: ${VOLUME_PREFIX:-trove}-data
   static: # Django admin's CSS and JS, rewritten on every start.
-    name: ${VOLUME_PREFIX:-storage}-static
+    name: ${VOLUME_PREFIX:-trove}-static

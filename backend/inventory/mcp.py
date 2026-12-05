@@ -51,7 +51,7 @@ META_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 
-SERVER_INFO = {"name": "storage-inventory", "title": "Household storage inventory", "version": "0.1.0"}
+SERVER_INFO = {"name": "trove", "title": "Trove household inventory", "version": "0.1.0"}
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -552,7 +552,7 @@ def endpoint(request):
         return _error(INVALID_REQUEST, "Origin not allowed", status=403)
     if not _authorised(request):
         response = HttpResponse("Missing or wrong bearer token", status=401, content_type="text/plain")
-        response["WWW-Authenticate"] = 'Bearer realm="storage-mcp"'
+        response["WWW-Authenticate"] = 'Bearer realm="trove-mcp"'
         return response
     if request.method != "POST":
         # No standalone SSE stream and no sessions to end, so GET and DELETE are not offered.

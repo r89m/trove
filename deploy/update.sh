@@ -3,7 +3,7 @@
 #
 #   ./update.sh            pull; if anything changed: back up the database, restart, check it answers
 #
-# Says nothing and exits 0 when there is nothing to do, so it suits a timer (see storage-update.timer)
+# Says nothing and exits 0 when there is nothing to do, so it suits a timer (see trove-update.timer)
 # as well as running by hand. Settings come from .env next to this file; see .env.example.
 # Optional environment: KEEP_BACKUPS (default 14, also read from .env), WAIT_TIMEOUT (seconds the new
 # containers get to become healthy, default 300).

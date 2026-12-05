@@ -1,7 +1,7 @@
 # Checks for new images every 10 minutes. Output goes to the journal:
-#   journalctl -u storage-update.service
+#   journalctl -u trove-update.service
 [Unit]
-Description=Check for new storage app images every 10 minutes
+Description=Check for new Trove images every 10 minutes
 
 [Timer]
 OnBootSec=5min

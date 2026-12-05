@@ -1233,7 +1233,7 @@ class McpTests(TestCase):
         self.assertIn(MODERN, result["supportedVersions"])
         self.assertEqual(result["capabilities"], {"tools": {}})
         self.assertIn("ttlMs", result)
-        self.assertEqual(result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "storage-inventory")
+        self.assertEqual(result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "trove")
         result = self.modern("tools/list").json()["result"]
         self.assertEqual((len(result["tools"]), result["cacheScope"]), (4, "private"))
         r = self.modern("tools/call", {"name": "get_box", "arguments": {"code": self.tools.code}})

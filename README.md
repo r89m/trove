@@ -1,4 +1,4 @@
-# Storage
+# Trove
 
 [![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
@@ -35,7 +35,7 @@ is in `deploy/`.
 
 ### First-time server setup
 
-1. Copy `deploy/` to the server, e.g. to `/opt/storage` (only those files; no checkout needed).
+1. Copy `deploy/` to the server, e.g. to `/opt/trove` (only those files; no checkout needed).
 2. `cp .env.example .env` and fill it in: `SECRET_KEY`, `PUBLIC_URL`, `PORT`, `IMAGE_PREFIX`
    (`ghcr.io/<owner>/<repo>` in lower case), optionally `MCP_TOKEN`. `chmod 600 .env`.
 3. `docker compose up -d --wait`
@@ -44,15 +44,15 @@ is in `deploy/`.
 5. Set `PUBLIC_URL` to its final value **before printing labels**: it is baked into every QR code.
    Changing it later means reprinting.
 6. Turn on automatic updates, either with systemd (edit the paths in the service file if not
-   `/opt/storage`):
+   `/opt/trove`):
 
-       sudo cp storage-update.service storage-update.timer /etc/systemd/system/
-       sudo systemctl daemon-reload && sudo systemctl enable --now storage-update.timer
-       journalctl -u storage-update.service        # what it did
+       sudo cp trove-update.service trove-update.timer /etc/systemd/system/
+       sudo systemctl daemon-reload && sudo systemctl enable --now trove-update.timer
+       journalctl -u trove-update.service        # what it did
 
    or with cron (output is mailed, if cron mail is set up; a run with nothing to do prints nothing):
 
-       */10 * * * * /opt/storage/update.sh
+       */10 * * * * /opt/trove/update.sh
 
    Either way it runs as root or a user in the `docker` group.
 
@@ -79,12 +79,12 @@ Otherwise it:
 
 Two runs never overlap (a lock in `.update.lock`). If the containers are up but unhealthy, every run
 says so and exits non-zero. If the stack is stopped, the next run starts it: to keep it down for
-maintenance, stop the timer first (`systemctl stop storage-update.timer`).
+maintenance, stop the timer first (`systemctl stop trove-update.timer`).
 
 Run an update by hand at any time with `./update.sh`. The backups hold the whole inventory, including
 password hashes: they are created readable by their owner only.
 
-The backups cover the database only. Photos live in the `storage-data` volume (`/data/media`);
+The backups cover the database only. Photos live in the `trove-data` volume (`/data/media`);
 back that volume up with the rest of the server.
 
 ### Rollback
@@ -103,7 +103,7 @@ If an update does not come up, `update.sh` prints the steps, with the actual val
 While `IMAGE_TAG` names a commit, `update.sh` leaves that version in place. Set it back to `latest`
 once `main` is fixed.
 
-The data is in two volumes with fixed names, `storage-data` and `storage-static` (prefix:
+The data is in two volumes with fixed names, `trove-data` and `trove-static` (prefix:
 `VOLUME_PREFIX`), so it survives updates, re-creating the containers, and moving `deploy/` to another
 directory. Never run `docker compose down -v` on the server: it deletes them.
 
@@ -157,9 +157,9 @@ client at it with the token as a bearer header, e.g.:
 
     {
       "mcpServers": {
-        "storage": {
+        "trove": {
           "type": "http",
-          "url": "https://storage.example.com/api/mcp",
+          "url": "https://trove.example.com/api/mcp",
           "headers": { "Authorization": "Bearer <MCP_TOKEN>" }
         }
       }
