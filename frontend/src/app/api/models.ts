@@ -28,6 +28,7 @@ export type { LocationIn } from './models/location-in';
 export type { LocationOut } from './models/location-out';
 export type { MoveIn } from './models/move-in';
 export type { MoveOut } from './models/move-out';
+export type { NumberedLocationsIn } from './models/numbered-locations-in';
 export type { PhotoOut } from './models/photo-out';
 export type { QrElement } from './models/qr-element';
 export type { SearchHit } from './models/search-hit';

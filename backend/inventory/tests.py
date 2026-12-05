@@ -415,6 +415,75 @@ def builtin(slug: str) -> LabelTemplate:
     raise KeyError(slug)
 
 
+class NumberedLocationsTests(TestCase):
+    """"Add N shelves / drawers": several ordinary child locations, named and numbered in one step."""
+
+    def setUp(self):
+        self.client = Client()
+        get_user_model().objects.create_user("sam", password="correct horse battery")
+        self.client.login(username="sam", password="correct horse battery")
+        self.unit = Location.objects.create(name="Bookcase", kind="unit")
+
+    def add(self, location=None, **body):
+        return post(self.client, f"/api/locations/code/{(location or self.unit).code}/numbered", body)
+
+    def test_adds_named_numbered_locations_in_their_slots(self):
+        r = self.add(stem="  Shelf ", count=3, kind="shelf")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual([(l["name"], l["position"], l["kind"]) for l in r.json()],
+                         [("Shelf 1", 1, "shelf"), ("Shelf 2", 2, "shelf"), ("Shelf 3", 3, "shelf")])
+        shelves = list(self.unit.children.all())
+        self.assertEqual([s.name for s in shelves], ["Shelf 1", "Shelf 2", "Shelf 3"])
+        self.assertEqual(len({s.code for s in shelves}), 3)
+        self.assertEqual(shelves[0].path, "Bookcase › Shelf 1")
+        # They are listed like any other child, in slot order.
+        slots = self.client.get(f"/api/locations/code/{self.unit.code}").json()["slots"]
+        self.assertEqual([(s["type"], s["name"]) for s in slots], [("location", f"Shelf {n}") for n in (1, 2, 3)])
+
+    def test_starts_at_a_number_and_can_leave_slots_empty(self):
+        Location.objects.create(name="Drawer 1", kind="drawer", parent=self.unit, position=1)
+        r = self.add(stem="Drawer", count=2, start=2, kind="drawer", number_slots=False)
+        self.assertEqual([(l["name"], l["position"]) for l in r.json()], [("Drawer 2", None), ("Drawer 3", None)])
+
+    def test_grid_cells_follow_the_numbers(self):
+        self.unit.grid_columns, self.unit.grid_rows = 1, 4
+        self.unit.save()
+        r = self.add(stem="Drawer", count=4, kind="drawer")
+        self.assertEqual([l["grid_ref"] for l in r.json()], ["A1", "A2", "A3", "A4"])
+
+    def test_all_or_none(self):
+        self.unit.grid_columns, self.unit.grid_rows = 2, 2
+        self.unit.save()
+        # Drawer 5 would be outside the 2 × 2 grid, so not even Drawer 3 and 4 are added.
+        r = self.add(stem="Drawer", count=3, start=3)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("no slot 5", r.json()["detail"])
+        self.assertFalse(self.unit.children.exists())
+
+    def test_refuses_bad_requests(self):
+        for body, status in (
+            ({"stem": "   ", "count": 2}, 400),
+            ({"stem": "Shelf", "count": 0}, 422),
+            ({"stem": "Shelf", "count": 51}, 422),
+            ({"stem": "Shelf", "count": 2, "start": 0}, 422),
+            ({"stem": "Shelf", "count": 2, "kind": "cupboard"}, 422),
+            ({"stem": "x" * 98, "count": 10}, 400),  # "x…x 10" is 101 characters
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.add(**body).status_code, status)
+        self.assertFalse(self.unit.children.exists())
+        self.assertEqual(post(self.client, "/api/locations/code/NOPE/numbered", {"stem": "S", "count": 1}).status_code, 404)
+        self.assertEqual(
+            post(Client(), f"/api/locations/code/{self.unit.code}/numbered", {"stem": "S", "count": 1}).status_code, 401
+        )
+
+    def test_up_to_the_limit(self):
+        r = self.add(stem="Box space", count=50)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()[-1]["name"], "Box space 50")
+        self.assertEqual(r.json()[-1]["kind"], "other")
+
+
 class GridTests(TestCase):
     """A drawer unit laid out as a grid of cells, with removable drawers (boxes) in them."""
 

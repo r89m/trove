@@ -6,6 +6,7 @@ import {
   getLocation, listBoxes, listLabelTemplates, listLocations, setSlotPositions, updateLocation,
 } from '../api/functions';
 import { BoxSummary, LabelTemplateOut, LocationDetail, LocationIn, LocationOut, SlotOut } from '../api/models';
+import { AddNumbered } from '../components/add-numbered';
 import { BoxCard } from '../components/box-card';
 import { ContentsCard } from '../components/contents-card';
 import { LabelPrint, NoDefault } from '../components/label-print';
@@ -30,7 +31,7 @@ const RENAMED = new Map<string, Tab>([['labels', 'settings']]);
 
 /** Everything in one location, reached by its permanent link. */
 @Component({
-  imports: [FormsModule, RouterLink, BoxCard, ContentsCard, LabelPrint, LabelStatusDetail, LabelStatusLine, PageTabs, PhotoGallery, PhotoUpload, PhotosPanel, ScanInto, SlotGrid],
+  imports: [FormsModule, RouterLink, AddNumbered, BoxCard, ContentsCard, LabelPrint, LabelStatusDetail, LabelStatusLine, PageTabs, PhotoGallery, PhotoUpload, PhotosPanel, ScanInto, SlotGrid],
   template: `
     @if (error()) {
       <p class="error">{{ error() }}</p>
@@ -98,6 +99,8 @@ const RENAMED = new Map<string, Tab>([['labels', 'settings']]);
               </ul>
             </div>
           }
+
+          <app-add-numbered [location]="l" (added)="refresh()" />
 
           <app-contents-card [owner]="owner()" [items]="l.items" (changed)="reload()" />
 

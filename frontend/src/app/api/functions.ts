@@ -19,6 +19,8 @@ export type { GetLocation$Params as GetLocation$Params } from './fn/locations/ge
 export { getLocation as getLocation } from './fn/locations/get-location';
 export type { SetSlotPositions$Params as SetSlotPositions$Params } from './fn/locations/set-slot-positions';
 export { setSlotPositions as setSlotPositions } from './fn/locations/set-slot-positions';
+export type { AddNumberedLocations$Params as AddNumberedLocations$Params } from './fn/locations/add-numbered-locations';
+export { addNumberedLocations as addNumberedLocations } from './fn/locations/add-numbered-locations';
 export type { UpdateLocation$Params as UpdateLocation$Params } from './fn/locations/update-location';
 export { updateLocation as updateLocation } from './fn/locations/update-location';
 export type { DeleteLocation$Params as DeleteLocation$Params } from './fn/locations/delete-location';

@@ -165,6 +165,23 @@ class LocationIn(Schema):
     )
 
 
+# Most locations "Add N shelves / drawers" creates in one go, and the highest number it starts at.
+MAX_NUMBERED_LOCATIONS = 50
+MAX_NUMBERED_START = 999
+
+
+class NumberedLocationsIn(Schema):
+    """Several child locations at once, named with a stem and a number: "Shelf 1", "Shelf 2"..."""
+
+    stem: str = Field(description='The name before the number, e.g. "Shelf" or "Drawer"')
+    count: int = Field(ge=1, le=MAX_NUMBERED_LOCATIONS)
+    start: int = Field(1, ge=1, le=MAX_NUMBERED_START, description="The first one's number")
+    kind: Location.Kind = Location.Kind.OTHER
+    number_slots: bool = Field(
+        True, description="Also put each in the slot of its number (in a grid, the cell), as if typed in by hand"
+    )
+
+
 class ItemOut(Schema):
     id: int
     name: str
@@ -751,6 +768,34 @@ def _save_location(location: Location, data: LocationIn) -> Location:
 @api.post("/locations", response=LocationOut, tags=["locations"])
 def create_location(request, data: LocationIn):
     return _save_location(Location(), data)
+
+
+@api.post("/locations/code/{code}/numbered", response=list[LocationOut], tags=["locations"])
+def add_numbered_locations(request, code: str, data: NumberedLocationsIn):
+    """Add several shelves or drawers inside this location in one step, e.g. Shelf 1 to Shelf 5.
+
+    Each is an ordinary location, created as one would be on its own. Either all are added or,
+    if any is refused (e.g. a slot outside the grid), none.
+    """
+    parent = _location(code)
+    stem = " ".join(data.stem.split())
+    if not stem:
+        raise HttpError(400, "Give them a name, e.g. Shelf")
+    last = data.start + data.count - 1
+    name_length = Location._meta.get_field("name").max_length
+    if len(f"{stem} {last}") > name_length:
+        raise HttpError(400, f"The name is too long: at most {name_length} characters with the number")
+    created = []
+    with transaction.atomic():
+        for number in range(data.start, last + 1):
+            spec = LocationIn(
+                name=f"{stem} {number}",
+                kind=data.kind,
+                parent_id=parent.pk,
+                position=number if data.number_slots else None,
+            )
+            created.append(_save_location(Location(), spec))
+    return created
 
 
 @api.put("/locations/{location_id}", response=LocationOut, tags=["locations"])

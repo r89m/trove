@@ -310,6 +310,58 @@
         ]
       }
     },
+    "/api/locations/code/{code}/numbered": {
+      "post": {
+        "operationId": "add_numbered_locations",
+        "summary": "Add Numbered Locations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LocationOut"
+                  },
+                  "title": "Response",
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "description": "Add several shelves or drawers inside this location in one step, e.g. Shelf 1 to Shelf 5.\n\nEach is an ordinary location, created as one would be on its own. Either all are added or,\nif any is refused (e.g. a slot outside the grid), none.",
+        "tags": [
+          "locations"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NumberedLocationsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/locations/{location_id}": {
       "put": {
         "operationId": "update_location",
@@ -2411,6 +2463,50 @@
           "code"
         ],
         "title": "SlotPositionIn",
+        "type": "object"
+      },
+      "NumberedLocationsIn": {
+        "description": "Several child locations at once, named with a stem and a number: \"Shelf 1\", \"Shelf 2\"...",
+        "properties": {
+          "stem": {
+            "description": "The name before the number, e.g. \"Shelf\" or \"Drawer\"",
+            "title": "Stem",
+            "type": "string"
+          },
+          "count": {
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          },
+          "start": {
+            "default": 1,
+            "description": "The first one's number",
+            "maximum": 999,
+            "minimum": 1,
+            "title": "Start",
+            "type": "integer"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Kind"
+              }
+            ],
+            "default": "other"
+          },
+          "number_slots": {
+            "default": true,
+            "description": "Also put each in the slot of its number (in a grid, the cell), as if typed in by hand",
+            "title": "Number Slots",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stem",
+          "count"
+        ],
+        "title": "NumberedLocationsIn",
         "type": "object"
       },
       "BoxSummary": {
