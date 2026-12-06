@@ -1,4 +1,5 @@
-"""Make a copy of the real database safe to develop on: sign everyone out, and add a local `dev` login.
+"""Make a copy of the real database safe to develop on: sign everyone out, revoke every personal MCP
+token, and add a local `dev` login.
 
 scripts/pull-data.sh runs this on the copy it has just pulled from the server. It must never run on
 the server itself, so it refuses unless DEBUG is on or --i-know-this-is-a-copy is given.
@@ -11,13 +12,17 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.sessions.models import Session
 from django.core.management.base import BaseCommand, CommandError
+from django.utils import timezone
+
+from inventory.models import AccessToken
 
 DEV_USERNAME = "dev"
 
 
 class Command(BaseCommand):
     help = (
-        "On a copy of the real data only: delete every session and create or reset a superuser "
+        "On a copy of the real data only: delete every session, revoke every personal access token, "
+        "and create or reset a superuser "
         f"'{DEV_USERNAME}' with a random password, written to a file readable by its owner only."
     )
 
@@ -42,6 +47,8 @@ class Command(BaseCommand):
         password_file = options["password_file"] or Path(settings.DATA_DIR) / ".dev-login"
 
         sessions, _ = Session.objects.all().delete()
+        # The real tokens must not open the copy's MCP endpoint either.
+        tokens = AccessToken.objects.filter(revoked_at__isnull=True).update(revoked_at=timezone.now())
 
         password = secrets.token_urlsafe(18)
         User = get_user_model()
@@ -57,6 +64,6 @@ class Command(BaseCommand):
             f.write(password + "\n")
 
         self.stdout.write(
-            f"Deleted {sessions} session(s). {'Created' if created else 'Reset'} superuser "
+            f"Deleted {sessions} session(s), revoked {tokens} access token(s). {'Created' if created else 'Reset'} superuser "
             f"'{DEV_USERNAME}'; its password is in {password_file}."
         )

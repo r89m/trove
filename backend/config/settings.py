@@ -24,7 +24,8 @@ ALLOWED_HOSTS = [h for h in os.environ.get("ALLOWED_HOSTS", "*").split(",") if h
 EXTRA_ORIGINS = [o.strip().rstrip("/") for o in os.environ.get("EXTRA_ORIGINS", "").split(",") if o.strip()]
 CSRF_TRUSTED_ORIGINS = [PUBLIC_URL, *EXTRA_ORIGINS]
 
-# Bearer token for the read-only MCP server at /api/mcp (inventory/mcp.py). Unset: no endpoint.
+# Legacy shared bearer token for the read-only MCP server at /api/mcp (inventory/mcp.py), accepted
+# besides users' personal tokens. Unset, and with no personal tokens either: no endpoint.
 MCP_TOKEN = os.environ.get("MCP_TOKEN", "").strip()
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 # Cookies are https-only when PUBLIC_URL is https. SECURE_COOKIES overrides that, for a local copy that

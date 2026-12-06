@@ -57,6 +57,12 @@ export type { DeletePhoto$Params as DeletePhoto$Params } from './fn/photos/delet
 export { deletePhoto as deletePhoto } from './fn/photos/delete-photo';
 export type { ReplacePhoto$Params as ReplacePhoto$Params } from './fn/photos/replace-photo';
 export { replacePhoto as replacePhoto } from './fn/photos/replace-photo';
+export type { ListAccessTokens$Params as ListAccessTokens$Params } from './fn/tokens/list-access-tokens';
+export { listAccessTokens as listAccessTokens } from './fn/tokens/list-access-tokens';
+export type { CreateAccessToken$Params as CreateAccessToken$Params } from './fn/tokens/create-access-token';
+export { createAccessToken as createAccessToken } from './fn/tokens/create-access-token';
+export type { RevokeAccessToken$Params as RevokeAccessToken$Params } from './fn/tokens/revoke-access-token';
+export { revokeAccessToken as revokeAccessToken } from './fn/tokens/revoke-access-token';
 export type { ListShares$Params as ListShares$Params } from './fn/shares/list-shares';
 export { listShares as listShares } from './fn/shares/list-shares';
 export type { CreateShare$Params as CreateShare$Params } from './fn/shares/create-share';

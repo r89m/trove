@@ -1,8 +1,9 @@
 from django import forms
 from django.contrib import admin
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 
-from .models import Box, Item, LabelTemplate, Location, MoveEvent, Photo, ShareLink
+from .models import AccessToken, Box, Item, LabelTemplate, Location, MoveEvent, Photo, ShareLink
 
 
 # The owner (box or location) is the page the inline sits on, so the other one is left out.
@@ -89,3 +90,23 @@ class ShareLinkAdmin(admin.ModelAdmin):
 @admin.register(MoveEvent)
 class MoveEventAdmin(admin.ModelAdmin):
     list_display = ("box", "from_path", "to_path", "moved_by", "moved_at")
+
+
+@admin.register(AccessToken)
+class AccessTokenAdmin(admin.ModelAdmin):
+    """Tokens are made in the app (only it can show one); here they can be reviewed and revoked."""
+
+    list_display = ("name", "prefix", "owner", "created_at", "last_used_at", "revoked_at")
+    list_filter = ("revoked_at",)
+    search_fields = ("name", "prefix", "owner__username")
+    fields = ("name", "owner", "prefix", "created_at", "last_used_at", "revoked_at")
+    readonly_fields = ("owner", "prefix", "created_at", "last_used_at", "revoked_at")
+    actions = ["revoke"]
+
+    def has_add_permission(self, request):
+        return False
+
+    @admin.action(description="Revoke selected tokens")
+    def revoke(self, request, queryset):
+        count = queryset.filter(revoked_at__isnull=True).update(revoked_at=timezone.now())
+        self.message_user(request, f"Revoked {count} token(s).")

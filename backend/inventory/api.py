@@ -6,6 +6,7 @@ from decimal import Decimal
 from io import BytesIO
 from typing import Literal
 
+from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
@@ -28,6 +29,7 @@ from .label_layout import Layout, render_layout
 from .labels import label_for, label_status, record_prints, render_label_pdf, render_label_preview
 from .models import (
     MAX_GRID_COLUMNS,
+    AccessToken,
     MAX_GRID_ROWS,
     Box,
     Item,
@@ -1145,6 +1147,81 @@ def replace_photo(request, photo_id: int, image: UploadedFile = File(...)):
 @api.get("/photos/{photo_id}/file", include_in_schema=False)
 def photo_file(request, photo_id: int):
     return serve_protected(get_object_or_404(Photo, pk=photo_id).image)
+
+
+# ---------------------------------------------------------------- personal access tokens (MCP)
+
+
+class AccessTokenOut(Schema):
+    id: int
+    name: str
+    prefix: str = Field(description='The start of the token, e.g. "trove_Ab3x", to tell tokens apart')
+    owner: str = Field(description="Username of the token's owner")
+    mine: bool
+    created_at: datetime
+    last_used_at: datetime | None = Field(description="Updated at most every few minutes")
+
+
+class AccessTokensOut(Schema):
+    mcp_url: str = Field(description="The MCP server's address, for configuring a client")
+    can_manage_all: bool = Field(description="Sees and may revoke everyone's tokens (an admin)")
+    tokens: list[AccessTokenOut]
+
+
+class AccessTokenIn(Schema):
+    name: str = Field(description='What the token is for, e.g. "Claude on my laptop"')
+
+
+class NewAccessTokenOut(AccessTokenOut):
+    token: str = Field(description="The token itself. Shown only this once; only a hash is kept")
+
+
+def can_manage_all_tokens(user) -> bool:
+    """Who sees and may revoke everyone's tokens: whoever may change them in Django admin."""
+    return user.is_active and user.is_staff and user.has_perm("inventory.change_accesstoken")
+
+
+def _token_out(token: AccessToken, user) -> dict:
+    return {
+        "id": token.pk, "name": token.name, "prefix": token.prefix, "owner": token.owner.get_username(),
+        "mine": token.owner_id == user.pk, "created_at": token.created_at, "last_used_at": token.last_used_at,
+    }
+
+
+def _visible_tokens(user):
+    tokens = AccessToken.objects.filter(revoked_at__isnull=True).select_related("owner")
+    return tokens if can_manage_all_tokens(user) else tokens.filter(owner=user)
+
+
+@api.get("/access-tokens", response=AccessTokensOut, tags=["tokens"])
+def list_access_tokens(request):
+    """Your personal tokens for the MCP server; an admin sees everyone's."""
+    user = request.user
+    return {
+        "mcp_url": f"{settings.PUBLIC_URL}/api/mcp",
+        "can_manage_all": can_manage_all_tokens(user),
+        "tokens": [_token_out(t, user) for t in _visible_tokens(user)],
+    }
+
+
+@api.post("/access-tokens", response=NewAccessTokenOut, tags=["tokens"])
+def create_access_token(request, data: AccessTokenIn):
+    name = data.name.strip()
+    if not name:
+        raise HttpError(400, "Give the token a name")
+    if len(name) > 100:
+        raise HttpError(400, "The name can be at most 100 characters")
+    record, token = AccessToken.issue(request.user, name)
+    return {**_token_out(record, request.user), "token": token}
+
+
+@api.delete("/access-tokens/{token_id}", response={204: None}, tags=["tokens"])
+def revoke_access_token(request, token_id: int):
+    """Stops a token working at once. It is kept, revoked, for the record (see Django admin)."""
+    token = get_object_or_404(_visible_tokens(request.user), pk=token_id)
+    token.revoked_at = timezone.now()
+    token.save(update_fields=["revoked_at"])
+    return 204, None
 
 
 # ---------------------------------------------------------------- share links

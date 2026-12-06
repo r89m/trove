@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import secrets
 
 from django.conf import settings
@@ -514,3 +516,67 @@ class LabelPrint(models.Model):
 
     class Meta:
         constraints = [_in_box_or_location("label_print_for_box_or_location")]
+
+
+# Personal access tokens look like "trove_<43 random characters>". Only a SHA-256 hash is stored:
+# the token is long and random, so a slow password hash would add nothing.
+ACCESS_TOKEN_PREFIX = "trove_"
+# How much of a token is kept in the clear to tell tokens apart: "trove_" and 4 random characters.
+ACCESS_TOKEN_SHOWN = len(ACCESS_TOKEN_PREFIX) + 4
+# last_used_at is written at most this often, not on every request.
+ACCESS_TOKEN_TOUCH_SECONDS = 5 * 60
+
+
+def hash_access_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+class AccessTokenQuerySet(models.QuerySet):
+    def usable(self):
+        """Not revoked, and the owner's account is still active."""
+        return self.filter(revoked_at__isnull=True, owner__is_active=True)
+
+
+class AccessToken(models.Model):
+    """A personal token for the MCP server, made and revoked by its owner in the app."""
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="access_tokens")
+    name = models.CharField(max_length=100)
+    token_hash = models.CharField(max_length=64, unique=True, editable=False)
+    prefix = models.CharField(max_length=20, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True, editable=False)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    objects = AccessTokenQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.prefix}…)"
+
+    @classmethod
+    def issue(cls, owner, name: str) -> "tuple[AccessToken, str]":
+        """A new token for owner; returns the record and the token, which is never stored or shown again."""
+        token = ACCESS_TOKEN_PREFIX + secrets.token_urlsafe(32)
+        record = cls.objects.create(
+            owner=owner, name=name, token_hash=hash_access_token(token), prefix=token[:ACCESS_TOKEN_SHOWN]
+        )
+        return record, token
+
+    @classmethod
+    def authenticate(cls, token: str) -> "AccessToken | None":
+        """The usable token record matching token, if any; notes when it was used."""
+        if not token.startswith(ACCESS_TOKEN_PREFIX):
+            return None
+        digest = hash_access_token(token)
+        record = cls.objects.usable().select_related("owner").filter(token_hash=digest).first()
+        # The lookup is by an indexed hash; compare again in constant time for good measure.
+        if record is None or not hmac.compare_digest(record.token_hash, digest):
+            return None
+        now = timezone.now()
+        if record.last_used_at is None or (now - record.last_used_at).total_seconds() >= ACCESS_TOKEN_TOUCH_SECONDS:
+            cls.objects.filter(pk=record.pk).update(last_used_at=now)
+            record.last_used_at = now
+        return record

@@ -16,7 +16,10 @@ has tools and never needs to talk first. It is dual-era:
 GET and DELETE get 405, as both eras allow for a server without a standalone stream or sessions.
 JSON-RPC batches are refused (removed in 2025-06-18; never part of the modern era).
 
-Auth is a static bearer token from MCP_TOKEN; without one the endpoint does not exist (404).
+Auth is a bearer token: a user's personal access token (made in the app, stored hashed; requests
+are then that user's), or the legacy system-wide MCP_TOKEN. The endpoint exists (otherwise 404)
+while either could work: MCP_TOKEN is set, or some active user has an unrevoked personal token.
+Tokens are never logged.
 """
 import base64
 import binascii
@@ -32,6 +35,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from .api import SLOT_ITEM_PREVIEW, _boxes, _location, _slots, search_results
 from .models import (
+    AccessToken,
     Box,
     Item,
     Location,
@@ -468,11 +472,23 @@ def _origin_ok(origin: str | None) -> bool:
     return origin.rstrip("/").lower() in allowed
 
 
+def _enabled() -> bool:
+    return bool(settings.MCP_TOKEN) or AccessToken.objects.usable().exists()
+
+
 def _authorised(request) -> bool:
+    """Checks the bearer token; a personal one makes the request its owner's (request.user)."""
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
+    token = token.strip()
+    if scheme.lower() != "bearer" or not token:
         return False
-    return hmac.compare_digest(token.strip().encode(), settings.MCP_TOKEN.encode())
+    if settings.MCP_TOKEN and hmac.compare_digest(token.encode(), settings.MCP_TOKEN.encode()):
+        return True
+    record = AccessToken.authenticate(token)
+    if record is None:
+        return False
+    request.user = record.owner
+    return True
 
 
 def _decode_header(value: str | None) -> str | None:
@@ -546,7 +562,7 @@ def _dispatch(method: str, params: dict, modern: bool) -> dict:
 
 @csrf_exempt
 def endpoint(request):
-    if not settings.MCP_TOKEN:
+    if not _enabled():
         return HttpResponse(status=404)
     if not _origin_ok(request.headers.get("Origin")):
         return _error(INVALID_REQUEST, "Origin not allowed", status=403)

@@ -8,6 +8,7 @@ export const routes: Routes = [
   { path: 'location/:code', canActivate: [loggedIn], loadComponent: () => import('./pages/location').then((m) => m.LocationPage) },
   { path: 'box/:code', canActivate: [loggedIn], loadComponent: () => import('./pages/box').then((m) => m.BoxPage) },
   { path: 'locations', canActivate: [loggedIn], loadComponent: () => import('./pages/locations').then((m) => m.LocationsPage) },
+  { path: 'account', canActivate: [loggedIn], loadComponent: () => import('./pages/account').then((m) => m.AccountPage) },
   { path: 'labels', canActivate: [loggedIn], loadComponent: () => import('./pages/labels').then((m) => m.LabelsPage) },
   {
     path: 'labels/templates',

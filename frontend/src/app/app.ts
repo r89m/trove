@@ -23,6 +23,7 @@ import { Session } from './session';
           <span class="text">Scan</span>
         </button>
         <!-- Wide windows show these here; narrow ones put them under "More". -->
+        <a class="inline" routerLink="/account" routerLinkActive="on">Account</a>
         @if (session.state()?.is_staff) {
           <a class="inline" href="/admin/">Admin</a>
         }
@@ -32,6 +33,7 @@ import { Session } from './session';
         </button>
       </nav>
       <div #menu id="more-menu" class="menu" popover>
+        <a routerLink="/account" (click)="menu.hidePopover()">Account</a>
         @if (session.state()?.is_staff) {
           <a href="/admin/">Admin</a>
         }

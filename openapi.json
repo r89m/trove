@@ -1159,6 +1159,100 @@
         ]
       }
     },
+    "/api/access-tokens": {
+      "get": {
+        "operationId": "list_access_tokens",
+        "summary": "List Access Tokens",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessTokensOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "Your personal tokens for the MCP server; an admin sees everyone's.",
+        "tags": [
+          "tokens"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "create_access_token",
+        "summary": "Create Access Token",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewAccessTokenOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "tokens"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessTokenIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/access-tokens/{token_id}": {
+      "delete": {
+        "operationId": "revoke_access_token",
+        "summary": "Revoke Access Token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "schema": {
+              "title": "Token Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "description": "Stops a token working at once. It is kept, revoked, for the record (see Django admin).",
+        "tags": [
+          "tokens"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/shares": {
       "get": {
         "operationId": "list_shares",
@@ -3128,6 +3222,164 @@
           "name"
         ],
         "title": "ItemIn",
+        "type": "object"
+      },
+      "AccessTokenOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "prefix": {
+            "description": "The start of the token, e.g. \"trove_Ab3x\", to tell tokens apart",
+            "title": "Prefix",
+            "type": "string"
+          },
+          "owner": {
+            "description": "Username of the token's owner",
+            "title": "Owner",
+            "type": "string"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Updated at most every few minutes",
+            "title": "Last Used At"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "prefix",
+          "owner",
+          "mine",
+          "created_at",
+          "last_used_at"
+        ],
+        "title": "AccessTokenOut",
+        "type": "object"
+      },
+      "AccessTokensOut": {
+        "properties": {
+          "mcp_url": {
+            "description": "The MCP server's address, for configuring a client",
+            "title": "Mcp Url",
+            "type": "string"
+          },
+          "can_manage_all": {
+            "description": "Sees and may revoke everyone's tokens (an admin)",
+            "title": "Can Manage All",
+            "type": "boolean"
+          },
+          "tokens": {
+            "items": {
+              "$ref": "#/components/schemas/AccessTokenOut"
+            },
+            "title": "Tokens",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mcp_url",
+          "can_manage_all",
+          "tokens"
+        ],
+        "title": "AccessTokensOut",
+        "type": "object"
+      },
+      "NewAccessTokenOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "prefix": {
+            "description": "The start of the token, e.g. \"trove_Ab3x\", to tell tokens apart",
+            "title": "Prefix",
+            "type": "string"
+          },
+          "owner": {
+            "description": "Username of the token's owner",
+            "title": "Owner",
+            "type": "string"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Updated at most every few minutes",
+            "title": "Last Used At"
+          },
+          "token": {
+            "description": "The token itself. Shown only this once; only a hash is kept",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "prefix",
+          "owner",
+          "mine",
+          "created_at",
+          "last_used_at",
+          "token"
+        ],
+        "title": "NewAccessTokenOut",
+        "type": "object"
+      },
+      "AccessTokenIn": {
+        "properties": {
+          "name": {
+            "description": "What the token is for, e.g. \"Claude on my laptop\"",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "AccessTokenIn",
         "type": "object"
       },
       "ShareOut": {

@@ -37,7 +37,7 @@ is in `deploy/`.
 
 1. Copy `deploy/` to the server, e.g. to `/opt/trove` (only those files; no checkout needed).
 2. `cp .env.example .env` and fill it in: `SECRET_KEY`, `PUBLIC_URL`, `PORT`, `DATA_DIR`,
-   optionally `MCP_TOKEN`. `chmod 600 .env`. (A fork changes the two `image:` lines in
+   optionally `MCP_TOKEN` (legacy; users can make their own MCP tokens in the app). `chmod 600 .env`. (A fork changes the two `image:` lines in
    `compose.yaml` to its own images.)
    Create the data folder (see below).
 3. `docker compose up -d --wait`
@@ -168,7 +168,7 @@ It takes a consistent snapshot of the database with SQLite's online backup API i
 api container (as `deploy/update.sh` does; safe while the app is in use), integrity-checks it there,
 streams it and the photos (`/data/media`, as a tar) over the one ssh connection, and checks the
 database's checksum and integrity again here. Then, on the copy only, it signs everyone out (deletes
-all sessions) and creates a local superuser `dev` with a random password. Real users stay as they
+all sessions), revokes every personal MCP token, and creates a local superuser `dev` with a random password. Real users stay as they
 are, password hashes included; nobody needs a real password to work on the copy.
 
 What is copied: the whole database and every photo, and the server's `PUBLIC_URL` (that one setting
@@ -201,7 +201,8 @@ Without it, the same compose file on a plain port (`REALDATA_PORT`, default 8089
     scripts/dev.sh down
 
 Either way it builds the working tree, runs its migrations on `dev-data/current`, and has a fixed,
-non-secret `SECRET_KEY` and no MCP endpoint (set `TROVE_DEV_MCP_TOKEN` for one). It is a separate
+non-secret `SECRET_KEY` and no MCP endpoint (set `TROVE_DEV_MCP_TOKEN` for one, or make a personal
+token on the copy). It is a separate
 Compose project with its own data, so the default stack (`docker compose up`, its `data` volume)
 is untouched; just do not run the devserver and plain versions at once, as both use `dev-data/current`.
 
@@ -269,11 +270,25 @@ The `api` container can also serve the inventory to an LLM over the
 [Model Context Protocol](https://modelcontextprotocol.io), so a local model can answer
 "where are my scissors?" by reading it. It is **read-only**: there are no tools that change anything.
 
-Turn it on by setting a token in `.env` and restarting (`docker compose up -d`):
+**Personal tokens (recommended).** Each user makes their own under **Account → MCP access**
+(top bar, or "More" on a phone): give it a name ("Claude on my laptop"), and the token is shown once,
+with the server's address and a ready-to-paste client configuration. Only a hash of it is stored.
+Requests made with it are that user's; revoking it there, or deactivating the user, stops it at once.
+Admins (staff who may change access tokens in Django admin; superusers) see and can revoke
+everyone's tokens in the app and in Django admin. Tokens start with `trove_`, so a leaked one is
+easy to recognise.
+
+**One shared token (legacy).** Setting `MCP_TOKEN` in `.env` and restarting (`docker compose up -d`)
+still works as before, alongside personal tokens:
 
     MCP_TOKEN=...             # generate with: openssl rand -hex 32
 
-Without `MCP_TOKEN` the endpoint does not exist (404). The server is at `<PUBLIC_URL>/api/mcp`
+The endpoint exists while some token could work: `MCP_TOKEN` is set, or at least one active user has a
+token that is not revoked. Otherwise it is 404, as before, so a server that never had MCP turned
+on does not gain an endpoint until someone makes a token. Every signed-in user can already read the
+whole inventory, so a personal token gives nobody more than they have; there is no separate switch.
+
+The server is at `<PUBLIC_URL>/api/mcp`
 (Streamable HTTP; plain JSON responses, no sessions; both the current stateless protocol,
 2026-07-28, and the older `initialize`-handshake versions 2025-03-26 to 2025-11-25). Point any MCP
 client at it with the token as a bearer header, e.g.:
@@ -283,14 +298,16 @@ client at it with the token as a bearer header, e.g.:
         "trove": {
           "type": "http",
           "url": "https://trove.example.com/api/mcp",
-          "headers": { "Authorization": "Bearer <MCP_TOKEN>" }
+          "headers": { "Authorization": "Bearer <token>" }
         }
       }
     }
 
 The URL is only as reachable as the app itself: on your network, or through whatever remote access
-you already use for it. Anyone with the token can read the whole inventory, so treat it like a
-password; requests from a browser on another site are refused.
+you already use for it. Anyone with a token can read the whole inventory, so treat it like a
+password; requests from a browser on another site are refused. Everything is visible to every
+signed-in user (share links are public read-only links, not per-user permissions), so a token sees
+the same whoever owns it. Tokens are never logged.
 
 Tools: `list_inventory` (the whole inventory as compact text, about 3,300 tokens for 40 boxes and
 300 items, so the model can reason over categories that search cannot match), `search` (the

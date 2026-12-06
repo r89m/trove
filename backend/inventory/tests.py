@@ -1,4 +1,5 @@
 import base64
+from datetime import timedelta
 import hashlib
 import json
 import re
@@ -23,7 +24,7 @@ from . import qr, search
 from .labels import Label, box_label, label_status, location_label, qr_data_uri, render_label_html
 from .management.commands.seed_label_templates import TEMPLATES
 from .models import (
-    Box, Embedding, Item, LabelPrint, LabelTemplate, Location, MoveEvent, Photo, ShareLink, grid_cell, grid_ref, things_behind,
+    AccessToken, Box, Embedding, Item, LabelPrint, LabelTemplate, Location, MoveEvent, Photo, ShareLink, grid_cell, grid_ref, things_behind,
 )
 
 
@@ -1500,6 +1501,171 @@ class McpTests(TestCase):
 # ---------------------------------------------------------------- printed labels going out of date
 
 
+@override_settings(MCP_TOKEN="", PUBLIC_URL="https://storage.example.com")
+class AccessTokenTests(TestCase):
+    """Personal access tokens for the MCP server: made and revoked in the app, stored hashed."""
+
+    PASSWORD = "correct horse battery"
+
+    def setUp(self):
+        User = get_user_model()
+        self.sam = User.objects.create_user("sam", password=self.PASSWORD)
+        self.kim = User.objects.create_user("kim", password=self.PASSWORD)
+        self.admin = User.objects.create_superuser("admin", password=self.PASSWORD, is_staff=True)
+        Box.objects.create(name="Tools")
+
+    def client_for(self, user):
+        c = Client()
+        c.login(username=user.username, password=self.PASSWORD)
+        return c
+
+    def create(self, user, name="Claude on my laptop"):
+        r = post(self.client_for(user), "/api/access-tokens", {"name": name})
+        self.assertEqual(r.status_code, 200, r.content)
+        return r.json()
+
+    def mcp(self, token, method="tools/list", params=None):
+        headers = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25"}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        body = {"jsonrpc": "2.0", "id": 1, "method": method, **({"params": params} if params else {})}
+        return Client().post("/api/mcp", json.dumps(body), content_type="application/json", headers=headers)
+
+    def test_create_returns_the_token_once_and_stores_only_a_hash(self):
+        made = self.create(self.sam)
+        token = made["token"]
+        self.assertTrue(token.startswith("trove_"))
+        self.assertGreaterEqual(len(token), 40)
+        self.assertEqual(made["prefix"], token[:10])
+        self.assertEqual((made["name"], made["owner"], made["mine"], made["last_used_at"]),
+                         ("Claude on my laptop", "sam", True, None))
+        record = AccessToken.objects.get()
+        self.assertEqual(record.token_hash, hashlib.sha256(token.encode()).hexdigest())
+        for field in AccessToken._meta.concrete_fields:
+            self.assertNotEqual(str(field.value_from_object(record)), token, field.name)
+        listed = self.client_for(self.sam).get("/api/access-tokens").json()
+        self.assertEqual(listed["mcp_url"], "https://storage.example.com/api/mcp")
+        self.assertFalse(listed["can_manage_all"])
+        self.assertEqual([t["id"] for t in listed["tokens"]], [made["id"]])
+        self.assertNotIn(token, json.dumps(listed))
+        self.assertNotIn("token", listed["tokens"][0])
+        # Two tokens are never the same.
+        self.assertNotEqual(self.create(self.sam)["token"], token)
+
+    def test_name_is_required_and_login_too(self):
+        r = post(self.client_for(self.sam), "/api/access-tokens", {"name": "  "})
+        self.assertEqual(r.status_code, 400)
+        r = post(self.client_for(self.sam), "/api/access-tokens", {"name": "x" * 101})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(post(Client(), "/api/access-tokens", {"name": "x"}).status_code, 401)
+        self.assertEqual(Client().get("/api/access-tokens").status_code, 401)
+        self.assertFalse(AccessToken.objects.exists())
+
+    def test_a_personal_token_works_for_mcp_and_the_request_is_its_owners(self):
+        token = self.create(self.sam)["token"]
+        r = self.mcp(token)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual({t["name"] for t in r.json()["result"]["tools"]},
+                         {"list_inventory", "search", "get_box", "get_location"})
+        r = self.mcp(token, "tools/call", {"name": "list_inventory", "arguments": {}})
+        self.assertIn("BOX Tools", r.json()["result"]["content"][0]["text"])
+        from . import mcp
+        request = mock.Mock(headers={"Authorization": f"Bearer {token}"})
+        self.assertTrue(mcp._authorised(request))
+        self.assertEqual(request.user, self.sam)
+
+    def test_endpoint_exists_while_a_usable_token_exists(self):
+        self.assertEqual(self.mcp("anything").status_code, 404)
+        made = self.create(self.sam)
+        self.assertEqual(self.mcp(None).status_code, 401)
+        post(self.client_for(self.sam), "/api/access-tokens", {"name": "Second"})
+        for t in self.client_for(self.sam).get("/api/access-tokens").json()["tokens"]:
+            self.client_for(self.sam).delete(f"/api/access-tokens/{t['id']}")
+        self.assertEqual(self.mcp(made["token"]).status_code, 404)
+
+    def test_revoked_unknown_and_deactivated_tokens_fail(self):
+        sam = self.create(self.sam)
+        kim = self.create(self.kim)
+        self.assertEqual(self.mcp(sam["token"]).status_code, 200)
+        for bad in ("trove_" + "x" * 43, sam["token"] + "x", sam["token"][:-1], sam["prefix"], "not-a-trove-token"):
+            r = self.mcp(bad)
+            self.assertEqual(r.status_code, 401, bad)
+            self.assertIn("Bearer", r["WWW-Authenticate"])
+        # Revoked: fails at once.
+        self.assertEqual(self.client_for(self.sam).delete(f"/api/access-tokens/{sam['id']}").status_code, 204)
+        self.assertEqual(self.mcp(sam["token"]).status_code, 401)
+        self.assertIsNotNone(AccessToken.objects.get(pk=sam["id"]).revoked_at)
+        self.assertEqual(self.client_for(self.sam).get("/api/access-tokens").json()["tokens"], [])
+        # A deactivated account's tokens stop working.
+        self.assertEqual(self.mcp(kim["token"]).status_code, 200)
+        self.kim.is_active = False
+        self.kim.save()
+        self.assertIn(self.mcp(kim["token"]).status_code, (401, 404))
+        self.create(self.admin)  # so the endpoint exists
+        self.assertEqual(self.mcp(kim["token"]).status_code, 401)
+
+    @override_settings(MCP_TOKEN="legacy-shared-token")
+    def test_legacy_mcp_token_still_works_alongside_personal_ones(self):
+        self.assertEqual(self.mcp("legacy-shared-token").status_code, 200)
+        token = self.create(self.sam)["token"]
+        self.assertEqual(self.mcp(token).status_code, 200)
+        self.assertEqual(self.mcp("legacy-shared-tokenx").status_code, 401)
+        from . import mcp
+        request = mock.Mock(headers={"Authorization": "Bearer legacy-shared-token"}, user="untouched")
+        self.assertTrue(mcp._authorised(request))
+        self.assertEqual(request.user, "untouched")
+
+    def test_users_cannot_see_or_revoke_each_others_tokens(self):
+        sam = self.create(self.sam)
+        kim = self.create(self.kim)
+        listed = self.client_for(self.sam).get("/api/access-tokens").json()["tokens"]
+        self.assertEqual([t["id"] for t in listed], [sam["id"]])
+        self.assertEqual(self.client_for(self.sam).delete(f"/api/access-tokens/{kim['id']}").status_code, 404)
+        self.assertIsNone(AccessToken.objects.get(pk=kim["id"]).revoked_at)
+        self.assertEqual(self.mcp(kim["token"]).status_code, 200)
+
+    def test_an_admin_sees_and_revokes_everyones(self):
+        sam = self.create(self.sam)
+        own = self.create(self.admin, "Admin's")
+        listed = self.client_for(self.admin).get("/api/access-tokens").json()
+        self.assertTrue(listed["can_manage_all"])
+        self.assertEqual({(t["owner"], t["mine"]) for t in listed["tokens"]}, {("sam", False), ("admin", True)})
+        self.assertEqual(self.client_for(self.admin).delete(f"/api/access-tokens/{sam['id']}").status_code, 204)
+        self.assertEqual(self.mcp(sam["token"]).status_code, 401)
+        self.assertEqual(self.mcp(own["token"]).status_code, 200)
+        # Staff without the permission are ordinary users here.
+        self.kim.is_staff = True
+        self.kim.save()
+        self.assertFalse(self.client_for(self.kim).get("/api/access-tokens").json()["can_manage_all"])
+
+    def test_last_used_is_updated_but_not_on_every_request(self):
+        made = self.create(self.sam)
+        record = AccessToken.objects.get(pk=made["id"])
+        self.assertIsNone(record.last_used_at)
+        self.mcp(made["token"])
+        record.refresh_from_db()
+        first = record.last_used_at
+        self.assertIsNotNone(first)
+        self.mcp(made["token"])
+        record.refresh_from_db()
+        self.assertEqual(record.last_used_at, first)
+        later = first + timedelta(minutes=6)
+        with mock.patch("django.utils.timezone.now", return_value=later):
+            self.mcp(made["token"])
+        record.refresh_from_db()
+        self.assertEqual(record.last_used_at, later)
+        listed = self.client_for(self.sam).get("/api/access-tokens").json()["tokens"][0]
+        self.assertIsNotNone(listed["last_used_at"])
+
+    def test_tokens_are_not_logged(self):
+        token = self.create(self.sam)["token"]
+        with self.assertNoLogs("inventory", "DEBUG"), self.assertNoLogs("django", "WARNING"):
+            self.mcp(token)
+        with self.assertLogs("django", "WARNING") as logs:
+            self.mcp(token + "x")
+        self.assertNotIn(token, "\n".join(logs.output))
+
+
 class LabelStatusTests(TestCase):
     """Labels remember what they said when printed, and say when they would print differently now."""
 
@@ -2552,8 +2718,10 @@ class PrepareDevCopyTests(TestCase):
 
     @override_settings(DEBUG=False)
     def test_signs_everyone_out_and_adds_a_dev_superuser(self):
+        _, token = AccessToken.issue(self.real, "Claude")
         self.run_command("--i-know-this-is-a-copy")
         self.assertEqual(Session.objects.count(), 0)
+        self.assertIsNone(AccessToken.authenticate(token))  # real tokens do not work on the copy
         self.real.refresh_from_db()
         self.assertEqual(self.real.password, self.real_hash)  # real users are left as they were
         dev = get_user_model().objects.get(username="dev")
