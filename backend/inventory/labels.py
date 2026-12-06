@@ -443,3 +443,202 @@ def label_status(thing: Thing, printed=_LOOK_IT_UP, label: Label | None = None) 
         "changes": changes,
         "template_changed": template_changed,
     }
+
+
+# ---------------------------------------------------------------- print batches
+
+# Labels of different templates share a sheet when the sheets are cut the same way: the same page
+# size and the same label size, so the same grid of cells. Each label is still rendered by its own
+# template alone (its own HTML and CSS, in a document of its own, on a page the size of one label)
+# and the rendered label is then placed in its cell, so templates never see each other's CSS.
+
+MM_TO_PT = 72 / 25.4
+
+
+@dataclass
+class BatchLabel:
+    """One label to print in a batch: what it is for and the template it is printed with."""
+
+    thing: "Thing"
+    template: LabelTemplate
+    key: object = None  # the caller's own reference, e.g. the batch entry
+
+
+@dataclass
+class SheetGroup:
+    """Labels that are cut the same way, so they share sheets: same page size and same label size."""
+
+    page_width_mm: float
+    page_height_mm: float
+    label_width_mm: float
+    label_height_mm: float
+    per_page: int
+    labels: list[BatchLabel]
+
+    @property
+    def sheets(self) -> list[list[BatchLabel]]:
+        n = self.per_page
+        return [self.labels[i : i + n] for i in range(0, len(self.labels), n)]
+
+    @property
+    def sheet_count(self) -> int:
+        return math.ceil(len(self.labels) / self.per_page)
+
+    @property
+    def empty_spaces(self) -> int:
+        """Unused cells on the last sheet."""
+        return self.sheet_count * self.per_page - len(self.labels)
+
+    @property
+    def stock(self) -> str:
+        """The stock, whichever way round it goes through the printer: "100x150"."""
+        return stock_name(self.page_width_mm, self.page_height_mm)
+
+
+def _size(value) -> float:
+    return float(round(float(value), 1))
+
+
+def stock_name(width, height) -> str:
+    small, large = sorted((_size(width), _size(height)))
+    return f"{_mm(small)}x{_mm(large)}"
+
+
+def geometry(template: LabelTemplate) -> tuple[float, float, float, float]:
+    return (_size(template.page_width_mm), _size(template.page_height_mm),
+            _size(template.label_width_mm), _size(template.label_height_mm))
+
+
+def plan_sheets(labels: list[BatchLabel]) -> list[SheetGroup]:
+    """The labels laid out on as few sheets as possible.
+
+    Labels whose templates are cut the same way go on the same sheets, each template's labels
+    together (in the order first added), so only a sheet where one template ends and the next
+    begins holds more than one. Groups on the same stock come one after another, the stock in the
+    order it first appears.
+    """
+    groups: dict[tuple, list[BatchLabel]] = {}
+    for label in labels:
+        groups.setdefault(geometry(label.template), []).append(label)
+    first_stock: dict[str, int] = {}
+    for i, key in enumerate(groups):
+        first_stock.setdefault(stock_name(key[0], key[1]), i)
+    planned = []
+    for key, members in groups.items():
+        order: dict[int, int] = {}
+        for label in members:
+            order.setdefault(label.template.pk, len(order))
+        members = sorted(members, key=lambda label: order[label.template.pk])  # stable: keeps their own order
+        pw, ph, lw, lh = key
+        planned.append(SheetGroup(pw, ph, lw, lh, members[0].template.per_page, members))
+    planned.sort(key=lambda g: first_stock[g.stock])  # stable: groups on one stock stay in order
+    return planned
+
+
+def _alone(template: LabelTemplate) -> LabelTemplate:
+    """The template with a page exactly one label in size, so each label is a page of its own."""
+    return LabelTemplate(
+        pk=template.pk, slug=template.slug, name=template.name,
+        page_width_mm=template.label_width_mm, page_height_mm=template.label_height_mm,
+        label_width_mm=template.label_width_mm, label_height_mm=template.label_height_mm,
+        html=template.html, css=template.css, qr_glyph=template.qr_glyph,
+    )
+
+
+def _shared_sheet(group: SheetGroup, sheet: list[BatchLabel], used: list[dict]) -> bytes:
+    """One sheet holding labels of more than one template, as a one-page PDF; `used` gets each label's fields."""
+    import pypdfium2 as pdfium
+    from weasyprint import HTML
+
+    template = sheet[0].template
+    cols, _ = grid_of(template)
+    page_w, page_h = group.page_width_mm * MM_TO_PT, group.page_height_mm * MM_TO_PT
+    label_w, label_h = group.label_width_mm * MM_TO_PT, group.label_height_mm * MM_TO_PT
+
+    # Each template's labels rendered by that template alone, one label per page, in sheet order.
+    runs: list[tuple[LabelTemplate, list[BatchLabel]]] = []
+    for label in sheet:
+        if runs and runs[-1][0].pk == label.template.pk:
+            runs[-1][1].append(label)
+        else:
+            runs.append((label.template, [label]))
+    sources = []
+    for run_template, run in runs:
+        fields: list[dict] = []
+        sources.append(pdfium.PdfDocument(render_label_pdf(_alone(run_template), [label_for(l.thing) for l in run], fields)))
+        used.extend(fields)
+    # The cutting guides for this many filled cells, drawn by the page as on any sheet.
+    blank = LabelTemplate(
+        page_width_mm=template.page_width_mm, page_height_mm=template.page_height_mm,
+        label_width_mm=template.label_width_mm, label_height_mm=template.label_height_mm, html="",
+    )
+    empty = [Label("", "", "", "-", "")] * len(sheet)
+    guides = pdfium.PdfDocument(HTML(string=render_label_html(blank, empty), url_fetcher=label_url_fetcher()).write_pdf())
+
+    out = pdfium.PdfDocument.new()
+    try:
+        page = out.new_page(page_w, page_h)
+        cell = 0
+        for source in sources:
+            for index in range(len(source)):
+                row, col = divmod(cell, cols)
+                placed = source.page_as_xobject(index, out).as_pageobject()
+                placed.transform(pdfium.PdfMatrix().translate(col * label_w, page_h - (row + 1) * label_h))
+                page.insert_obj(placed)
+                cell += 1
+        page.insert_obj(guides.page_as_xobject(0, out).as_pageobject())  # over the labels, as on any sheet
+        page.gen_content()
+        buffer = io.BytesIO()
+        out.save(buffer)
+        return buffer.getvalue()
+    finally:
+        out.close()
+        guides.close()
+        for source in sources:
+            source.close()
+
+
+def render_batch_pdf(groups: list[SheetGroup]) -> tuple[bytes, list[tuple[BatchLabel, dict]]]:
+    """Every group's sheets in one PDF, each page the size of its stock, and each label's fields as read.
+
+    Runs of sheets holding a single template are rendered as labels.pdf renders them (one document
+    per run); a sheet shared by several templates is put together from each template's own labels.
+    """
+    import pypdfium2 as pdfium
+
+    parts: list[bytes] = []
+    read: list[tuple[BatchLabel, dict]] = []
+    for group in groups:
+        run: list[BatchLabel] = []
+
+        def flush():
+            if run:
+                fields: list[dict] = []
+                parts.append(render_label_pdf(run[0].template, [label_for(l.thing) for l in run], fields))
+                read.extend(zip(run, fields))
+                run.clear()
+
+        for sheet in group.sheets:
+            if len({label.template.pk for label in sheet}) == 1:
+                if run and run[0].template.pk != sheet[0].template.pk:
+                    flush()
+                run.extend(sheet)
+            else:
+                flush()
+                fields: list[dict] = []
+                parts.append(_shared_sheet(group, sheet, fields))
+                read.extend(zip(sheet, fields))
+        flush()
+    if len(parts) == 1:
+        return parts[0], read
+    out = pdfium.PdfDocument.new()
+    try:
+        for part in parts:
+            source = pdfium.PdfDocument(part)
+            out.import_pages(source)
+            source.close()
+        buffer = io.BytesIO()
+        out.save(buffer)
+        return buffer.getvalue(), read
+    finally:
+        out.close()

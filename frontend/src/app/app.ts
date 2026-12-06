@@ -2,12 +2,13 @@ import { Component, ComponentRef, ViewContainerRef, inject, viewChild } from '@a
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
+import { BatchTray } from './components/batch-tray';
 import type { NavScan } from './components/nav-scan';
 import { Session } from './session';
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive],
+  imports: [BatchTray, RouterOutlet, RouterLink, RouterLinkActive],
   template: `
     @if (session.state()?.authenticated) {
       <nav>
@@ -43,6 +44,9 @@ import { Session } from './session';
       <ng-container #scanHost />
     }
     <main [class.wide]="wide()"><router-outlet /></main>
+    @if (session.state()?.authenticated) {
+      <app-batch-tray />
+    }
   `,
   styles: `
     nav { display: flex; gap: 2px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--card); }

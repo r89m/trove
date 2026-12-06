@@ -5,6 +5,7 @@ import { Router, RouterLink } from '@angular/router';
 import { Api } from '../api/api';
 import { createShare, deleteBox, deleteShare, getBox, listLocations, listShares, updateBox, verifyBox } from '../api/functions';
 import { BoxDetail, LocationOut, ShareOut } from '../api/models';
+import { onBatchPrinted } from '../print-batch';
 import { errorText } from '../session';
 import { BoxPlacement } from '../components/box-placement';
 import { ContentsCard } from '../components/contents-card';
@@ -175,6 +176,7 @@ export class BoxPage {
       });
     });
     this.api.invoke(listLocations).then((l) => this.locations.set(l));
+    onBatchPrinted(() => this.run(this.reload));
   }
 
   protected show(box: BoxDetail) {

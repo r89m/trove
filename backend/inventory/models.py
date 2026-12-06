@@ -518,6 +518,30 @@ class LabelPrint(models.Model):
         constraints = [_in_box_or_location("label_print_for_box_or_location")]
 
 
+class LabelBatchEntry(models.Model):
+    """One label in a user's print batch: a box or location, and the template to print it with.
+
+    Each user has one batch (cleared_at is null) and, after "Clear", the last cleared batch
+    (cleared_at set), kept so it can be restored. A deleted box or location takes its entries with
+    it; a deleted template leaves template null, and the thing's default is used instead.
+    """
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="label_batch")
+    box = models.ForeignKey(Box, null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    location = models.ForeignKey(Location, null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    template = models.ForeignKey(LabelTemplate, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    added_at = models.DateTimeField(default=timezone.now)
+    cleared_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["added_at", "pk"]
+        constraints = [_in_box_or_location("label_batch_entry_for_box_or_location")]
+
+    @property
+    def thing(self) -> "Box | Location":
+        return self.box if self.box_id else self.location
+
+
 # Personal access tokens look like "trove_<43 random characters>". Only a SHA-256 hash is stored:
 # the token is long and random, so a slow password hash would add nothing.
 ACCESS_TOKEN_PREFIX = "trove_"

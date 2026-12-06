@@ -5,6 +5,8 @@ import { RouterLink } from '@angular/router';
 import { Api } from '../api/api';
 import { listLabelTemplates } from '../api/functions';
 import { LabelDefaultOut, LabelTemplateOut } from '../api/models';
+import { PrintBatch } from '../print-batch';
+import { BatchToggle } from './batch-toggle';
 import { LabelPreview } from './label-preview';
 
 /** Address of the label PDF. It is opened directly so the browser's own print dialog handles it. */
@@ -38,7 +40,7 @@ const WAIT_FOR_RETURN_MS = 5 * 60_000;
 /** Template picker plus a button that opens the label PDF for the given boxes and locations. */
 @Component({
   selector: 'app-label-print',
-  imports: [FormsModule, LabelPreview, NgTemplateOutlet, RouterLink],
+  imports: [BatchToggle, FormsModule, LabelPreview, NgTemplateOutlet, RouterLink],
   template: `
     <div class="row">
       <select class="grow" [ngModel]="template()" (ngModelChange)="pick($event)" aria-label="Label template">
@@ -48,6 +50,14 @@ const WAIT_FOR_RETURN_MS = 5 * 60_000;
       </select>
       <button class="primary" (click)="open()" [disabled]="!template() || !(boxes().length + locations().length)">Open PDF</button>
     </div>
+    @if (template() && batchThings().length) {
+      <div class="row batch">
+        <app-batch-toggle [things]="batchThings()" />
+        @if (otherTemplates(); as other) {
+          <span class="muted">Also in the batch with {{ other }}</span>
+        }
+      </div>
+    }
     @if (suggested(); as s) {
       <div class="muted hint">
         @if (template() === s.template) {
@@ -82,6 +92,7 @@ const WAIT_FOR_RETURN_MS = 5 * 60_000;
   `,
   styles: `
     .hint { margin-top: 4px; }
+    .batch { margin-top: 8px; }
     .preview { margin-top: 10px; }
     summary { cursor: pointer; color: var(--muted); }
     details[open] summary { margin-bottom: 8px; }
@@ -153,6 +164,23 @@ export class LabelPrint {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.printed.emit(), PRINTED_AFTER_MS);
   }
+
+  private batch = inject(PrintBatch);
+  /** What "Add to print batch" adds: everything here, with the template chosen above. */
+  protected batchThings = computed(() => [
+    ...this.boxes().map((code) => ({ type: 'box' as const, code, template: this.template() })),
+    ...this.locations().map((code) => ({ type: 'location' as const, code, template: this.template() })),
+  ]);
+  /** For a single label: the other templates it is in the batch with, if any. */
+  protected otherTemplates = computed(() => {
+    const things = this.batchThings();
+    if (things.length !== 1) return '';
+    const names = this.batch
+      .entriesFor(things[0].type, things[0].code)
+      .filter((e) => e.template !== this.template())
+      .map((e) => e.template_name ?? 'no template');
+    return names.join(', ');
+  });
 
   protected chosen = computed(() => this.templates().find((t) => t.slug === this.template()) ?? null);
 

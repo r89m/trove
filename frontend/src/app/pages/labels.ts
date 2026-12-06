@@ -3,8 +3,11 @@ import { RouterLink } from '@angular/router';
 import { Api } from '../api/api';
 import { labelsToPrint, listBoxes, listLocations } from '../api/functions';
 import { BoxSummary, LabelToPrintOut, LocationOut } from '../api/models';
+import { DatePipe } from '@angular/common';
+import { BatchToggle } from '../components/batch-toggle';
 import { LabelPrint, NoDefault, SuggestedTemplate } from '../components/label-print';
 import { reasons } from '../components/label-status';
+import { PrintBatch, onBatchPrinted, plural } from '../print-batch';
 import { Session } from '../session';
 
 /** Labels to print in one PDF: one PDF has one page size, so one template. */
@@ -19,7 +22,7 @@ interface PrintGroup {
 const NO_DEFAULT: NoDefault = { text: 'No default label set for these.' };
 
 @Component({
-  imports: [LabelPrint, RouterLink],
+  imports: [BatchToggle, DatePipe, LabelPrint, RouterLink],
   template: `
     <div class="title">
       <h1>Print labels</h1>
@@ -27,6 +30,12 @@ const NO_DEFAULT: NoDefault = { text: 'No default label set for these.' };
         <a routerLink="/labels/templates">Label designs</a>
       }
     </div>
+    @if (batch.state()?.cleared; as c) {
+      <p class="restore">
+        <button class="link" (click)="batch.restore()" [disabled]="batch.busy()">Restore last print batch ({{ plural(c.labels, 'label') }})</button>
+        <span class="muted">cleared {{ c.cleared_at | date: 'd MMM, HH:mm' }}@if (batch.count()) {; added to what is in the batch now}</span>
+      </p>
+    }
 
     @if (loaded()) {
       @if (outdated().length || never().length) {
@@ -49,6 +58,7 @@ const NO_DEFAULT: NoDefault = { text: 'No default label set for these.' };
                       <span class="why">{{ why(t) }}</span>
                     </span>
                   </label>
+                  <app-batch-toggle [small]="true" [things]="[batchThing(t)]" />
                 </li>
               }
             </ul>
@@ -74,6 +84,7 @@ const NO_DEFAULT: NoDefault = { text: 'No default label set for these.' };
                         @if (t.location_path) { <span class="muted path">{{ t.location_path }}</span> }
                       </span>
                     </label>
+                    <app-batch-toggle [small]="true" [things]="[batchThing(t)]" />
                   </li>
                 }
               </ul>
@@ -152,12 +163,16 @@ const NO_DEFAULT: NoDefault = { text: 'No default label set for these.' };
     .need .code { margin-left: 6px; }
     .path { display: block; }
     .why { display: block; color: var(--warn); font-size: .9rem; }
+    .restore { margin: -4px 0 8px; display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; }
+    .restore .link { padding: 4px 0; color: var(--accent); font-weight: 600; }
     .group { display: grid; gap: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
   `,
 })
 export class LabelsPage {
   private api = inject(Api);
   protected session = inject(Session);
+  protected batch = inject(PrintBatch);
+  protected plural = plural;
   private printer = viewChild.required<LabelPrint>('main');
   /** Boxes to start with ticked, from the `boxes` query parameter: codes separated by commas, e.g. after adding several. */
   readonly preselect = input<string | undefined>(undefined, { alias: 'boxes' });
@@ -261,6 +276,12 @@ export class LabelsPage {
     this.api.invoke(listBoxes).then((b) => this.boxes.set(b));
     this.api.invoke(listLocations).then((l) => this.locations.set(l));
     this.loadNeeds();
+    onBatchPrinted(() => this.loadNeeds()); // printing the batch changes what needs printing
+  }
+
+  /** A label to reprint, for the print batch: with the template it was last printed with, else its default. */
+  protected batchThing(t: LabelToPrintOut) {
+    return { type: t.type, code: t.code, template: t.template ?? t.default_template ?? null };
   }
 
   protected key(t: LabelToPrintOut): string {

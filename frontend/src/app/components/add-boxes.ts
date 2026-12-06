@@ -4,7 +4,9 @@ import { RouterLink } from '@angular/router';
 import { Api } from '../api/api';
 import { addSeveralBoxes } from '../api/functions';
 import { BoxSummary, LocationDetail } from '../api/models';
+import { BatchThing } from '../print-batch';
 import { errorText } from '../session';
+import { BatchToggle } from './batch-toggle';
 
 /** As many as the server adds in one go. */
 const MAX_COUNT = 50;
@@ -37,7 +39,7 @@ export function namesIn(text: string): string[] {
  */
 @Component({
   selector: 'app-add-boxes',
-  imports: [FormsModule, RouterLink],
+  imports: [BatchToggle, FormsModule, RouterLink],
   template: `
     <details class="card" [open]="open()" (toggle)="open.set($any($event.target).open)">
       <summary><h2>Add several boxes</h2></summary>
@@ -89,6 +91,7 @@ export function namesIn(text: string): string[] {
           <p class="done">
             {{ d.text }}
             <a routerLink="/labels" [queryParams]="{ boxes: d.codes.join(',') }">Print their labels</a>
+            <app-batch-toggle [things]="d.things" />
           </p>
         }
         <div><button class="primary" [disabled]="busy() || !names().length || !!problem()">Add {{ names().length || '' }} {{ names().length === 1 ? 'box' : 'boxes' }}</button></div>
@@ -108,7 +111,7 @@ export function namesIn(text: string): string[] {
     .preview { margin: 0; padding-left: 2em; columns: 14em; column-gap: 20px; }
     .preview li { break-inside: avoid; overflow-wrap: anywhere; }
     .warn { margin: 0; color: var(--warn); }
-    .done { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+    .done { margin: 0; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
     .done a { font-weight: 600; }
   `,
 })
@@ -125,7 +128,7 @@ export class AddBoxes {
   protected count = signal<number | null>(5);
   protected busy = signal(false);
   protected error = signal('');
-  protected done = signal<{ text: string; codes: string[] } | null>(null);
+  protected done = signal<{ text: string; codes: string[]; things: BatchThing[] } | null>(null);
 
   protected names = computed(() => namesIn(this.text()));
 
@@ -226,6 +229,8 @@ export class AddBoxes {
       this.done.set({
         text: boxes.length === 1 ? `Added ${boxes[0].name} to ${l.name}.` : `Added ${boxes.length} boxes to ${l.name}.`,
         codes: boxes.map((b) => b.code),
+        // Each with the label it would print with: its location's default, or the nearest above.
+        things: boxes.map((b) => ({ type: 'box' as const, code: b.code, template: null })),
       });
       this.added.emit(boxes);
     } catch (e) {

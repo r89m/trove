@@ -4,7 +4,9 @@ import { Api } from '../api/api';
 import { addNumberedLocations } from '../api/functions';
 import { Kind, LocationDetail } from '../api/models';
 import { KIND } from '../api/models/kind-array';
+import { BatchThing } from '../print-batch';
 import { errorText } from '../session';
+import { BatchToggle } from './batch-toggle';
 
 /** As many as the server adds in one go. */
 const MAX_COUNT = 50;
@@ -31,7 +33,7 @@ interface Planned {
  */
 @Component({
   selector: 'app-add-numbered',
-  imports: [FormsModule],
+  imports: [BatchToggle, FormsModule],
   template: `
     <details class="card" [open]="open()" (toggle)="open.set($any($event.target).open)">
       <summary><h2>Add shelves or drawers</h2></summary>
@@ -85,7 +87,12 @@ interface Planned {
           <p class="error">{{ error() }}</p>
         }
         @if (done()) {
-          <p class="muted">{{ done() }}</p>
+          <p class="done">
+            <span class="muted">{{ done() }}</span>
+            @if (made().length) {
+              <app-batch-toggle [things]="made()" />
+            }
+          </p>
         }
         <div><button class="primary" [disabled]="busy() || !!problem()">Add {{ validCount() ? planned().length : '' }}</button></div>
       </form>
@@ -102,6 +109,7 @@ interface Planned {
     .preview { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
     .name { white-space: nowrap; }
     .warn { margin: 0; color: var(--warn); }
+    .done { margin: 0; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
   `,
 })
 export class AddNumbered {
@@ -120,6 +128,8 @@ export class AddNumbered {
   protected busy = signal(false);
   protected error = signal('');
   protected done = signal('');
+  /** What was just added, for "Add to print batch", each with the label it would print with. */
+  protected made = signal<BatchThing[]>([]);
 
   /** The stem as it will be saved: trimmed, with single spaces. */
   private cleanStem = computed(() => this.stem().trim().replace(/\s+/g, ' '));
@@ -214,8 +224,9 @@ export class AddNumbered {
     if (this.problem() || !planned.length || this.busy()) return;
     this.busy.set(true);
     this.done.set('');
+    this.made.set([]);
     try {
-      await this.api.invoke(addNumberedLocations, {
+      const created = await this.api.invoke(addNumberedLocations, {
         code: this.location().code,
         body: {
           stem: this.cleanStem(), count: planned.length, start: planned[0].number,
@@ -225,6 +236,7 @@ export class AddNumbered {
       this.error.set('');
       const first = planned[0].name, last = planned[planned.length - 1].name;
       this.done.set(planned.length === 1 ? `Added ${first}.` : `Added ${first} to ${last}.`);
+      this.made.set(created.map((l) => ({ type: 'location' as const, code: l.code, template: null })));
       this.added.emit();
     } catch (e) {
       this.error.set(errorText(e));

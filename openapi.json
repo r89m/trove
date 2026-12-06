@@ -1715,6 +1715,249 @@
           }
         ]
       }
+    },
+    "/api/label-batch": {
+      "get": {
+        "operationId": "get_label_batch",
+        "summary": "Get Label Batch",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelBatchOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "Your print batch: labels collected to print together, laid out to use as few sheets as possible.",
+        "tags": [
+          "label batch"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/label-batch/entries": {
+      "post": {
+        "operationId": "add_to_label_batch",
+        "summary": "Add To Label Batch",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelBatchOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "Add boxes and locations to your print batch. One already in it with the same template stays as it is.",
+        "tags": [
+          "label batch"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchAddIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/label-batch/entries/{entry_id}": {
+      "patch": {
+        "operationId": "change_label_batch_entry",
+        "summary": "Change Label Batch Entry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "schema": {
+              "title": "Entry Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelBatchOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "Print one entry with another template. If that makes it the same as another entry, the two become one.",
+        "tags": [
+          "label batch"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchEntryPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "remove_from_label_batch",
+        "summary": "Remove From Label Batch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "schema": {
+              "title": "Entry Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelBatchOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "label batch"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/label-batch/remove": {
+      "post": {
+        "operationId": "remove_several_from_label_batch",
+        "summary": "Remove Several From Label Batch",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelBatchOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "Take several entries out of your print batch at once.",
+        "tags": [
+          "label batch"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchRemoveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/label-batch/clear": {
+      "post": {
+        "operationId": "clear_label_batch",
+        "summary": "Clear Label Batch",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelBatchOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "Empty your print batch. It is kept as the last cleared batch, which can be restored, until the next clear.",
+        "tags": [
+          "label batch"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/label-batch/restore": {
+      "post": {
+        "operationId": "restore_label_batch",
+        "summary": "Restore Label Batch",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelBatchOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "Put the last cleared batch back, added to whatever is in the batch now.",
+        "tags": [
+          "label batch"
+        ],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -4312,6 +4555,321 @@
           "default_template"
         ],
         "title": "LabelToPrintOut",
+        "type": "object"
+      },
+      "BatchEntryOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "type": {
+            "enum": [
+              "box",
+              "location"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "location_path": {
+            "description": "Where it is: the path of the location it is in, or empty",
+            "title": "Location Path",
+            "type": "string"
+          },
+          "template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slug of the template it prints with; null when there is none at all",
+            "title": "Template"
+          },
+          "template_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Name"
+          },
+          "template_fallback": {
+            "description": "The template chosen for it was deleted, so it prints with its default instead",
+            "title": "Template Fallback",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "code",
+          "name",
+          "location_path",
+          "template",
+          "template_name",
+          "template_fallback"
+        ],
+        "title": "BatchEntryOut",
+        "type": "object"
+      },
+      "BatchGroupOut": {
+        "description": "Labels cut the same way (same page and label size), so they share sheets, whatever their templates.",
+        "properties": {
+          "stock": {
+            "description": "The stock, smaller side first, e.g. \"100x150\"",
+            "title": "Stock",
+            "type": "string"
+          },
+          "page_width_mm": {
+            "title": "Page Width Mm",
+            "type": "number"
+          },
+          "page_height_mm": {
+            "title": "Page Height Mm",
+            "type": "number"
+          },
+          "label_width_mm": {
+            "title": "Label Width Mm",
+            "type": "number"
+          },
+          "label_height_mm": {
+            "title": "Label Height Mm",
+            "type": "number"
+          },
+          "per_page": {
+            "title": "Per Page",
+            "type": "integer"
+          },
+          "labels": {
+            "title": "Labels",
+            "type": "integer"
+          },
+          "sheets": {
+            "title": "Sheets",
+            "type": "integer"
+          },
+          "empty_spaces": {
+            "description": "Unused labels on the last sheet",
+            "title": "Empty Spaces",
+            "type": "integer"
+          },
+          "entries": {
+            "description": "Entry ids in the order they print",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "stock",
+          "page_width_mm",
+          "page_height_mm",
+          "label_width_mm",
+          "label_height_mm",
+          "per_page",
+          "labels",
+          "sheets",
+          "empty_spaces",
+          "entries"
+        ],
+        "title": "BatchGroupOut",
+        "type": "object"
+      },
+      "BatchStockOut": {
+        "properties": {
+          "stock": {
+            "title": "Stock",
+            "type": "string"
+          },
+          "labels": {
+            "title": "Labels",
+            "type": "integer"
+          },
+          "sheets": {
+            "title": "Sheets",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stock",
+          "labels",
+          "sheets"
+        ],
+        "title": "BatchStockOut",
+        "type": "object"
+      },
+      "ClearedBatchOut": {
+        "properties": {
+          "labels": {
+            "title": "Labels",
+            "type": "integer"
+          },
+          "cleared_at": {
+            "format": "date-time",
+            "title": "Cleared At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "labels",
+          "cleared_at"
+        ],
+        "title": "ClearedBatchOut",
+        "type": "object"
+      },
+      "LabelBatchOut": {
+        "description": "The signed-in user's print batch, in the order it prints, and how much stock it takes.",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/BatchEntryOut"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/BatchGroupOut"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "stocks": {
+            "description": "Sheets per stock size, in the order they print",
+            "items": {
+              "$ref": "#/components/schemas/BatchStockOut"
+            },
+            "title": "Stocks",
+            "type": "array"
+          },
+          "labels": {
+            "title": "Labels",
+            "type": "integer"
+          },
+          "sheets": {
+            "title": "Sheets",
+            "type": "integer"
+          },
+          "cleared": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClearedBatchOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last cleared batch, while it can still be restored"
+          }
+        },
+        "required": [
+          "entries",
+          "groups",
+          "stocks",
+          "labels",
+          "sheets",
+          "cleared"
+        ],
+        "title": "LabelBatchOut",
+        "type": "object"
+      },
+      "BatchAddIn": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/BatchEntryIn"
+            },
+            "maxItems": 500,
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "BatchAddIn",
+        "type": "object"
+      },
+      "BatchEntryIn": {
+        "properties": {
+          "type": {
+            "enum": [
+              "box",
+              "location"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slug of the template to print it with; null for the one it would print with now",
+            "title": "Template"
+          }
+        },
+        "required": [
+          "type",
+          "code"
+        ],
+        "title": "BatchEntryIn",
+        "type": "object"
+      },
+      "BatchEntryPatch": {
+        "properties": {
+          "template": {
+            "description": "Slug of the template to print it with",
+            "title": "Template",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "title": "BatchEntryPatch",
+        "type": "object"
+      },
+      "BatchRemoveIn": {
+        "properties": {
+          "ids": {
+            "description": "Entry ids; any not in your batch are ignored",
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 500,
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "BatchRemoveIn",
         "type": "object"
       }
     },

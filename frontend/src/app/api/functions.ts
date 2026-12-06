@@ -87,3 +87,17 @@ export type { PreviewLabelTemplate$Params as PreviewLabelTemplate$Params } from 
 export { previewLabelTemplate as previewLabelTemplate } from './fn/labels/preview-label-template';
 export type { LabelsToPrint$Params as LabelsToPrint$Params } from './fn/labels/labels-to-print';
 export { labelsToPrint as labelsToPrint } from './fn/labels/labels-to-print';
+export type { GetLabelBatch$Params as GetLabelBatch$Params } from './fn/label-batch/get-label-batch';
+export { getLabelBatch as getLabelBatch } from './fn/label-batch/get-label-batch';
+export type { AddToLabelBatch$Params as AddToLabelBatch$Params } from './fn/label-batch/add-to-label-batch';
+export { addToLabelBatch as addToLabelBatch } from './fn/label-batch/add-to-label-batch';
+export type { RemoveFromLabelBatch$Params as RemoveFromLabelBatch$Params } from './fn/label-batch/remove-from-label-batch';
+export { removeFromLabelBatch as removeFromLabelBatch } from './fn/label-batch/remove-from-label-batch';
+export type { ChangeLabelBatchEntry$Params as ChangeLabelBatchEntry$Params } from './fn/label-batch/change-label-batch-entry';
+export { changeLabelBatchEntry as changeLabelBatchEntry } from './fn/label-batch/change-label-batch-entry';
+export type { RemoveSeveralFromLabelBatch$Params as RemoveSeveralFromLabelBatch$Params } from './fn/label-batch/remove-several-from-label-batch';
+export { removeSeveralFromLabelBatch as removeSeveralFromLabelBatch } from './fn/label-batch/remove-several-from-label-batch';
+export type { ClearLabelBatch$Params as ClearLabelBatch$Params } from './fn/label-batch/clear-label-batch';
+export { clearLabelBatch as clearLabelBatch } from './fn/label-batch/clear-label-batch';
+export type { RestoreLabelBatch$Params as RestoreLabelBatch$Params } from './fn/label-batch/restore-label-batch';
+export { restoreLabelBatch as restoreLabelBatch } from './fn/label-batch/restore-label-batch';

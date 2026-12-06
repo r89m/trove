@@ -18,6 +18,7 @@ import { PageTabs, PageTab, tabFor } from '../components/page-tabs';
 import { PhotosPanel } from '../components/photos-panel';
 import { ScanInto } from '../components/scan-into';
 import { Placement, SlotGrid, savePlacements } from '../components/slot-grid';
+import { onBatchPrinted } from '../print-batch';
 import { errorText } from '../session';
 
 /** The page's tabs, by the value of the `tab` query parameter; Overview has none. */
@@ -240,6 +241,7 @@ export class LocationPage {
   protected deeperBoxes = computed(() => this.boxes().filter((b) => b.location_id !== this.location()?.id));
 
   constructor() {
+    onBatchPrinted(() => this.reload());
     this.api.invoke(listLocations).then((l) => this.all.set(l));
     this.api.invoke(listLabelTemplates).then((t) => this.templates.set(t));
     effect(async () => {

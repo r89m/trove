@@ -16,6 +16,7 @@ from django.core.management import CommandError, call_command
 from django.db import IntegrityError, transaction
 from unittest import skipUnless
 
+from django.utils import timezone
 from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from PIL import Image
 from segno import consts as qr_consts
@@ -24,7 +25,7 @@ from . import qr, search
 from .labels import Label, box_label, label_status, location_label, qr_data_uri, render_label_html
 from .management.commands.seed_label_templates import TEMPLATES
 from .models import (
-    AccessToken, Box, Embedding, Item, LabelPrint, LabelTemplate, Location, MoveEvent, Photo, ShareLink, grid_cell, grid_ref, things_behind,
+    AccessToken, Box, Embedding, Item, LabelBatchEntry, LabelPrint, LabelTemplate, Location, MoveEvent, Photo, ShareLink, grid_cell, grid_ref, things_behind,
 )
 
 
@@ -2774,3 +2775,232 @@ class SettingsFromEnvironmentTests(SimpleTestCase):
             [["https://trove.example.com", "https://web-x.trove.dev.localhost", "https://192.168.1.5:20001"],
              ["https://web-x.trove.dev.localhost", "https://192.168.1.5:20001"], False, False])
         self.assertEqual(self.settings_with(PUBLIC_URL="http://localhost:8089", SECURE_COOKIES="1")[2:], [True, True])
+
+
+class LabelBatchTests(TestCase):
+    """Each user's print batch: collected labels, laid out on as few sheets as possible, printed in one PDF."""
+
+    def setUp(self):
+        self.client = Client()
+        self.user = get_user_model().objects.create_user("sam", password="correct horse battery")
+        self.client.login(username="sam", password="correct horse battery")
+        call_command("seed_label_templates", stdout=StringIO())
+        self.full = LabelTemplate.objects.get(slug="100x150-full")
+        self.strips = LabelTemplate.objects.get(slug="100x150-3up")
+        self.squares = LabelTemplate.objects.get(slug="100x150-6up")
+        self.wide = LabelTemplate.objects.get(slug="150x100-2up")
+        # A design cut like the built-in strips (100×150, three 100×50 labels), so the two can share a sheet.
+        self.design = LabelTemplate.objects.create(slug="my-strip", **{
+            k: v for k, v in design(name="My strip", elements=[text_el()]).items()
+        })
+        self.garage = Location.objects.create(name="Garage", default_label_template=self.strips)
+        self.unit = Location.objects.create(name="Tool unit", kind="unit", parent=self.garage)
+        self.boxes = [Box.objects.create(name=f"Box {i}", location=self.unit) for i in range(8)]
+        self.loose = Box.objects.create(name="Loose")
+
+    def batch(self, client=None):
+        r = (client or self.client).get("/api/label-batch")
+        self.assertEqual(r.status_code, 200, r.content)
+        return r.json()
+
+    def add(self, *entries, client=None):
+        body = {"entries": [{"type": t, "code": c, "template": s} for t, c, s in entries]}
+        r = post(client or self.client, "/api/label-batch/entries", body)
+        self.assertEqual(r.status_code, 200, r.content)
+        return r.json()
+
+    def box(self, i, template=None):
+        return ("box", self.boxes[i].code, template)
+
+    def test_login_required(self):
+        self.assertEqual(Client().get("/api/label-batch").status_code, 401)
+        self.assertEqual(Client().get("/api/label-batch.pdf").status_code, 401)
+
+    def test_add_defaults_to_the_template_it_would_print_with_and_never_twice(self):
+        self.assertEqual(self.batch()["entries"], [])
+        b = self.add(self.box(0), self.box(1), ("location", self.unit.code, None), ("box", self.loose.code, None))
+        templates = {e["code"]: e["template"] for e in b["entries"]}
+        # Boxes in the garage: its default. The unit itself: also the garage's (its own label). Loose: the first template.
+        self.assertEqual(templates[self.boxes[0].code], "100x150-3up")
+        self.assertEqual(templates[self.unit.code], "100x150-3up")
+        self.assertEqual(templates[self.loose.code], LabelTemplate.objects.first().slug)
+        self.assertEqual(b["labels"], 4)
+        # Again, with the same template (given or by default): nothing new. Another template: a second label.
+        b = self.add(self.box(0), self.box(0, "100x150-3up"), self.box(0, "100x150-full"))
+        self.assertEqual(b["labels"], 5)
+        self.assertEqual(sorted(e["template"] for e in b["entries"] if e["code"] == self.boxes[0].code),
+                         ["100x150-3up", "100x150-full"])
+        self.assertEqual(post(self.client, "/api/label-batch/entries", {"entries": [{"type": "box", "code": "ZZZZZ"}]}).status_code, 404)
+        self.assertEqual(post(self.client, "/api/label-batch/entries", {"entries": [{"type": "box", "code": self.loose.code, "template": "nope"}]}).status_code, 404)
+        # Codes are found whatever their case.
+        self.assertEqual(self.add(("box", self.boxes[1].code.lower(), None))["labels"], 5)
+
+    def test_change_template_and_remove(self):
+        b = self.add(self.box(0), self.box(0, "100x150-full"), self.box(1))
+        first = next(e for e in b["entries"] if e["code"] == self.boxes[1].code)
+        b = patch(self.client, f"/api/label-batch/entries/{first['id']}", {"template": "100x150-6up"}).json()
+        self.assertEqual(next(e for e in b["entries"] if e["id"] == first["id"])["template"], "100x150-6up")
+        # Changing to a template it is already in the batch with: the two become one.
+        strip = next(e for e in b["entries"] if e["code"] == self.boxes[0].code and e["template"] == "100x150-3up")
+        b = patch(self.client, f"/api/label-batch/entries/{strip['id']}", {"template": "100x150-full"}).json()
+        self.assertEqual(b["labels"], 2)
+        r = self.client.delete(f"/api/label-batch/entries/{first['id']}")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([e["code"] for e in r.json()["entries"]], [self.boxes[0].code])
+        self.assertEqual(self.client.delete(f"/api/label-batch/entries/{first['id']}").status_code, 404)
+        # Several at once; ids not in this batch are ignored.
+        b = self.add(self.box(2), self.box(3))
+        ids = [e["id"] for e in b["entries"] if e["code"] in (self.boxes[2].code, self.boxes[3].code)]
+        b = post(self.client, "/api/label-batch/remove", {"ids": [*ids, 99999]}).json()
+        self.assertEqual([e["code"] for e in b["entries"]], [self.boxes[0].code])
+
+    def test_each_user_has_their_own_batch(self):
+        other = Client()
+        get_user_model().objects.create_user("alex", password="correct horse battery")
+        other.login(username="alex", password="correct horse battery")
+        mine = self.add(self.box(0))["entries"][0]
+        self.add(self.box(1), self.box(2), client=other)
+        self.assertEqual([e["code"] for e in self.batch()["entries"]], [self.boxes[0].code])
+        self.assertEqual(self.batch(other)["labels"], 2)
+        # Another user's entry cannot be changed or removed, and their clear leaves mine alone.
+        self.assertEqual(other.delete(f"/api/label-batch/entries/{mine['id']}").status_code, 404)
+        self.assertEqual(patch(other, f"/api/label-batch/entries/{mine['id']}", {"template": "100x150-full"}).status_code, 404)
+        post(other, "/api/label-batch/clear")
+        self.assertEqual(self.batch()["labels"], 1)
+        self.assertIsNone(self.batch()["cleared"])
+
+    def test_same_cut_templates_share_sheets(self):
+        # 4 strips (3 a sheet) and 2 of the design cut the same way: 6 labels, 2 sheets, not 2 + 1.
+        b = self.add(*(self.box(i) for i in range(4)), self.box(4, "my-strip"), self.box(5, "my-strip"))
+        self.assertEqual((b["labels"], b["sheets"]), (6, 2))
+        [group] = b["groups"]
+        self.assertEqual((group["stock"], group["per_page"], group["sheets"], group["empty_spaces"]), ("100x150", 3, 2, 0))
+        # Each template's labels together, in the order added.
+        order = [next(e for e in b["entries"] if e["id"] == i)["code"] for i in group["entries"]]
+        self.assertEqual(order, [b.code for b in self.boxes[:6]])
+
+    def test_different_cuts_and_stock_sizes(self):
+        b = self.add(
+            self.box(0, "100x150-full"), self.box(1, "150x100-2up"), self.box(2, "100x150-6up"),
+            self.box(3, "100x150-full"), self.box(4), ("location", self.unit.code, "100x150-6up"),
+        )
+        # Full: 2 sheets; wide strips: 1 (one empty); squares: 1 (four empty); strips: 1 (two empty).
+        self.assertEqual(b["sheets"], 5)
+        groups = [(g["page_width_mm"], g["page_height_mm"], g["label_width_mm"], g["labels"], g["sheets"], g["empty_spaces"]) for g in b["groups"]]
+        self.assertEqual(groups, [
+            (100, 150, 100, 2, 2, 0), (150, 100, 150, 1, 1, 1), (100, 150, 50, 2, 1, 4), (100, 150, 100, 1, 1, 2),
+        ])
+        self.assertEqual(b["stocks"], [{"stock": "100x150", "labels": 6, "sheets": 5}])
+
+    def test_other_stock_sizes_print_together_and_separately(self):
+        small = LabelTemplate.objects.create(slug="small", **design(name="Small", page_width_mm=62, page_height_mm=29, label_width_mm=62, label_height_mm=29))
+        b = self.add(self.box(0, "small"), self.box(1, "100x150-full"), self.box(2, "small"), self.box(3, "150x100-2up"))
+        # Same stock together, in the order it first appears.
+        self.assertEqual([g["stock"] for g in b["groups"]], ["29x62", "100x150", "100x150"])
+        self.assertEqual(b["stocks"], [{"stock": "29x62", "labels": 2, "sheets": 2}, {"stock": "100x150", "labels": 2, "sheets": 2}])
+        self.assertEqual(small.per_page, 1)
+
+    def test_deleted_things_disappear_and_a_deleted_template_falls_back_to_the_default(self):
+        self.add(self.box(0, "my-strip"), self.box(1))
+        self.boxes[1].delete()
+        self.design.delete()
+        [entry] = self.batch()["entries"]
+        self.assertEqual((entry["code"], entry["template"], entry["template_fallback"]), (self.boxes[0].code, "100x150-3up", True))
+
+    def test_clear_and_restore(self):
+        self.add(self.box(0), self.box(1))
+        b = post(self.client, "/api/label-batch/clear").json()
+        self.assertEqual((b["labels"], b["cleared"]["labels"]), (0, 2))
+        # Clearing an empty batch keeps the cleared one; restoring merges with what was added since.
+        b = post(self.client, "/api/label-batch/clear").json()
+        self.assertEqual(b["cleared"]["labels"], 2)
+        self.add(self.box(1), self.box(2))
+        b = post(self.client, "/api/label-batch/restore").json()
+        self.assertEqual(sorted(e["code"] for e in b["entries"]), sorted(x.code for x in self.boxes[:3]))
+        self.assertIsNone(b["cleared"])
+        # A new clear replaces the one before.
+        post(self.client, "/api/label-batch/clear")
+        self.add(self.box(5))
+        b = post(self.client, "/api/label-batch/clear").json()
+        self.assertEqual(b["cleared"]["labels"], 1)
+        # Kept for a good while, then gone.
+        LabelBatchEntry.objects.update(cleared_at=timezone.now() - timedelta(days=31))
+        self.assertIsNone(self.batch()["cleared"])
+        self.assertFalse(LabelBatchEntry.objects.exists())
+
+    def test_empty_batch_prints_nothing(self):
+        self.assertEqual(self.client.get("/api/label-batch.pdf").status_code, 400)
+        self.add(self.box(0))
+        self.assertEqual(self.client.get("/api/label-batch.pdf?stock=29x62").status_code, 400)
+
+    def pdf_pages(self, url="/api/label-batch.pdf"):
+        import pypdfium2 as pdfium
+
+        r = self.client.get(url)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r["Content-Type"], "application/pdf")
+        doc = pdfium.PdfDocument(r.content)
+        try:
+            return [tuple(round(v / 72 * 25.4) for v in doc[i].get_size()) for i in range(len(doc))], doc[0].get_textpage().get_text_range() if len(doc) else ""
+        finally:
+            doc.close()
+
+    @skipUnless(_weasyprint_available(), "WeasyPrint needs Pango")
+    def test_pdf_pages_sizes_and_print_records(self):
+        small = LabelTemplate.objects.create(slug="small", **design(name="Small", page_width_mm=62, page_height_mm=29, label_width_mm=62, label_height_mm=29))
+        self.add(
+            self.box(0), self.box(1), self.box(2, "my-strip"), self.box(3, "my-strip"),  # a shared sheet, then one more
+            self.box(4, "small"), self.box(5, "150x100-2up"), self.box(6, "small"),
+            ("location", self.unit.code, "100x150-full"),
+        )
+        b = self.batch()
+        self.assertEqual(b["sheets"], 2 + 2 + 1 + 1)
+        sizes, _ = self.pdf_pages()
+        self.assertEqual(sizes, [(100, 150), (100, 150), (150, 100), (100, 150), (62, 29), (62, 29)])
+        # Every label recorded as printed, with its own template; the batch is left as it was.
+        printed = {p.box_id or p.location_id: p.template_slug for p in LabelPrint.objects.all()}
+        self.assertEqual(LabelPrint.objects.count(), 8)
+        self.assertEqual(printed[self.boxes[3].pk], "my-strip")
+        self.assertEqual(printed[self.boxes[0].pk], "100x150-3up")
+        self.assertEqual(LabelPrint.objects.get(location=self.unit).template_slug, "100x150-full")
+        self.assertEqual(LabelPrint.objects.get(box=self.boxes[3]).fields["name"], "Box 3")
+        self.assertEqual(LabelPrint.objects.get(box=self.boxes[3]).printed_by, self.user)
+        self.assertEqual(self.batch()["labels"], 8)
+        status = self.client.get(f"/api/boxes/{self.boxes[3].code}").json()["label_status"]
+        self.assertEqual((status["state"], status["template"]), ("current", "my-strip"))
+        # One stock size alone.
+        LabelPrint.objects.all().delete()
+        sizes, _ = self.pdf_pages("/api/label-batch.pdf?stock=29x62")
+        self.assertEqual(sizes, [(62, 29), (62, 29)])
+        self.assertEqual(LabelPrint.objects.count(), 2)
+
+    @skipUnless(_weasyprint_available(), "WeasyPrint needs Pango")
+    def test_a_shared_sheet_holds_each_label_as_its_own_template_draws_it(self):
+        import pypdfium2 as pdfium
+
+        from .labels import BatchLabel, plan_sheets, render_batch_pdf, render_label_pdf
+
+        def pixels(pdf):
+            doc = pdfium.PdfDocument(pdf)
+            image = doc[0].render(scale=2, fill_color=(255, 255, 255, 255)).to_pil().convert("L")
+            doc.close()
+            return image
+
+        # Two strips and one of the design on one sheet...
+        groups = plan_sheets([BatchLabel(self.boxes[0], self.strips), BatchLabel(self.boxes[1], self.strips), BatchLabel(self.boxes[2], self.design)])
+        self.assertEqual(len(groups[0].sheets), 1)
+        shared, read = render_batch_pdf(groups)
+        self.assertEqual([f["name"] for _, f in read], ["Box 0", "Box 1", "Box 2"])
+        # ...look exactly like the same cells of a sheet printed with one template, cutting guides included.
+        mixed = pixels(shared)
+        strips = pixels(render_label_pdf(self.strips, [box_label(b) for b in self.boxes[:3]]))
+        designs = pixels(render_label_pdf(self.design, [box_label(b) for b in self.boxes[:3]]))
+        h = mixed.height
+        top, bottom = (0, 0, mixed.width, h * 2 // 3 - 2), (0, h * 2 // 3 + 2, mixed.width, h)
+        from PIL import ImageChops
+
+        def differs(a, b, box):
+            return ImageChops.difference(a.crop(box), b.crop(box)).point(lambda v: 255 if v > 64 else 0).getbbox()
+
+        self.assertIsNone(differs(mixed, strips, top))
+        self.assertIsNone(differs(mixed, designs, bottom))

@@ -373,6 +373,22 @@ It covers boxes there and further in, and the labels of the drawers or shelves i
 those sets its own; a location's own label follows its parent's default, not its own. Printing preselects
 the default (it can still be changed); the PDF always uses the template chosen, since one PDF has one page size.
 
+### Print batch
+
+Labels can be collected to print later in one go: **Add to print batch** on a box's or location's Label
+card (with the template chosen there), on the rows of **Print labels › Needs reprinting**, and after adding
+several boxes or shelves/drawers (each with the template it would print with now). The batch is kept per
+user on the server, so it follows you between phone and desktop. While it holds anything, a bar along
+the bottom of every page shows how many labels on how many sheets; open it to change a label's template
+or take it out, and **Print** for one PDF of the whole batch. Opening it records each label as printed,
+as **Open PDF** does; the batch is left as it is until you clear it.
+
+Labels cut the same way (same page size and label size) share sheets even when their templates differ:
+each is rendered by its own template alone and placed in its cell. Same-size stock comes together in the
+PDF, each page the size of its stock; when the batch spans several stock sizes, the opened bar also offers
+one PDF per size. **Clear** can be undone from the bar for a few seconds, and **Restore last print batch**
+on the Print labels page brings the last cleared batch back for 30 days (until the next clear).
+
 `manage.py seed_label_templates --reset` restores the built-in templates,
 discarding any edits made to them (but not their QR glyph setting, below). Without `--reset`, existing templates are never
 changed, so an upgrade that improves the built-ins does not reach a database that already has them.

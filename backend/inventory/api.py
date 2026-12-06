@@ -1,6 +1,6 @@
 """JSON API used by the Angular app. The OpenAPI schema is served at /api/openapi.json."""
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 from decimal import Decimal
 from io import BytesIO
@@ -26,13 +26,23 @@ from ninja.security import django_auth
 from PIL import Image, ImageOps
 
 from .label_layout import Layout, render_layout
-from .labels import label_for, label_status, record_prints, render_label_pdf, render_label_preview
+from .labels import (
+    BatchLabel,
+    label_for,
+    label_status,
+    plan_sheets,
+    record_prints,
+    render_batch_pdf,
+    render_label_pdf,
+    render_label_preview,
+)
 from .models import (
     MAX_GRID_COLUMNS,
     AccessToken,
     MAX_GRID_ROWS,
     Box,
     Item,
+    LabelBatchEntry,
     LabelPrint,
     LabelTemplate,
     Location,
@@ -1521,3 +1531,285 @@ def labels_to_print(request):
         )
     found.sort(key=lambda f: (f["state"] != "outdated", f["location_path"].lower(), f["name"].lower()))
     return found
+
+
+# ---------------------------------------------------------------- print batch
+
+# The last cleared batch can be restored for this long, unless cleared again first.
+CLEARED_BATCH_DAYS = 30
+MAX_BATCH_ADD = 500
+
+
+class BatchEntryIn(Schema):
+    type: Literal["box", "location"]
+    code: str
+    template: str | None = Field(
+        None, description="Slug of the template to print it with; null for the one it would print with now"
+    )
+
+
+class BatchAddIn(Schema):
+    entries: list[BatchEntryIn] = Field(max_length=MAX_BATCH_ADD)
+
+
+class BatchEntryPatch(Schema):
+    template: str = Field(description="Slug of the template to print it with")
+
+
+class BatchEntryOut(Schema):
+    id: int
+    type: Literal["box", "location"]
+    code: str
+    name: str
+    location_path: str = Field(description="Where it is: the path of the location it is in, or empty")
+    template: str | None = Field(description="Slug of the template it prints with; null when there is none at all")
+    template_name: str | None
+    template_fallback: bool = Field(
+        description="The template chosen for it was deleted, so it prints with its default instead"
+    )
+
+
+class BatchGroupOut(Schema):
+    """Labels cut the same way (same page and label size), so they share sheets, whatever their templates."""
+
+    stock: str = Field(description='The stock, smaller side first, e.g. "100x150"')
+    page_width_mm: float
+    page_height_mm: float
+    label_width_mm: float
+    label_height_mm: float
+    per_page: int
+    labels: int
+    sheets: int
+    empty_spaces: int = Field(description="Unused labels on the last sheet")
+    entries: list[int] = Field(description="Entry ids in the order they print")
+
+
+class BatchStockOut(Schema):
+    stock: str
+    labels: int
+    sheets: int
+
+
+class ClearedBatchOut(Schema):
+    labels: int
+    cleared_at: datetime
+
+
+class LabelBatchOut(Schema):
+    """The signed-in user's print batch, in the order it prints, and how much stock it takes."""
+
+    entries: list[BatchEntryOut]
+    groups: list[BatchGroupOut]
+    stocks: list[BatchStockOut] = Field(description="Sheets per stock size, in the order they print")
+    labels: int
+    sheets: int
+    cleared: ClearedBatchOut | None = Field(description="The last cleared batch, while it can still be restored")
+
+
+def _batch(user):
+    return LabelBatchEntry.objects.filter(owner=user).select_related(
+        "template",
+        "box__location__parent__parent__parent",
+        "location__parent__parent__parent",
+    )
+
+
+def _would_print_with(thing, templates: list[LabelTemplate] | None = None) -> LabelTemplate | None:
+    """The template a thing's label is printed with when none is chosen: its default, else the last one used, else the first."""
+    default = thing.label_default() if isinstance(thing, Box) else thing.own_label_default()
+    if default is not None:
+        return default[0]
+    try:
+        last = thing.label_print.template
+    except LabelPrint.DoesNotExist:
+        last = None
+    if last is not None:
+        return last
+    if templates is not None:
+        return templates[0] if templates else None
+    return LabelTemplate.objects.first()
+
+
+def _batch_labels(entries: list[LabelBatchEntry]) -> tuple[list[BatchLabel], list[LabelBatchEntry]]:
+    """The entries as labels to print, each with its template; and those with no template at all."""
+    templates = list(LabelTemplate.objects.all())
+    labels, unprintable = [], []
+    for entry in entries:
+        template = entry.template or _would_print_with(entry.thing, templates)
+        if template is None:
+            unprintable.append(entry)
+        else:
+            labels.append(BatchLabel(entry.thing, template, entry))
+    return labels, unprintable
+
+
+def _batch_out(user) -> dict:
+    LabelBatchEntry.objects.filter(
+        owner=user, cleared_at__lt=timezone.now() - timedelta(days=CLEARED_BATCH_DAYS)
+    ).delete()
+    entries = list(_batch(user))
+    active = [e for e in entries if e.cleared_at is None]
+    cleared = [e for e in entries if e.cleared_at is not None]
+    labels, unprintable = _batch_labels(active)
+    groups = plan_sheets(labels)
+
+    def entry_out(entry: LabelBatchEntry, template: LabelTemplate | None) -> dict:
+        thing = entry.thing
+        place = thing.location if entry.box_id else thing.parent
+        return {
+            "id": entry.pk,
+            "type": "box" if entry.box_id else "location",
+            "code": thing.code,
+            "name": thing.name,
+            "location_path": place.path if place else "",
+            "template": template.slug if template else None,
+            "template_name": template.name if template else None,
+            "template_fallback": entry.template_id is None,
+        }
+
+    stocks: dict[str, dict] = {}
+    for g in groups:
+        s = stocks.setdefault(g.stock, {"stock": g.stock, "labels": 0, "sheets": 0})
+        s["labels"] += len(g.labels)
+        s["sheets"] += g.sheet_count
+    return {
+        "entries": [entry_out(l.key, l.template) for g in groups for l in g.labels]
+        + [entry_out(e, None) for e in unprintable],
+        "groups": [
+            {
+                "stock": g.stock,
+                "page_width_mm": g.page_width_mm,
+                "page_height_mm": g.page_height_mm,
+                "label_width_mm": g.label_width_mm,
+                "label_height_mm": g.label_height_mm,
+                "per_page": g.per_page,
+                "labels": len(g.labels),
+                "sheets": g.sheet_count,
+                "empty_spaces": g.empty_spaces,
+                "entries": [l.key.pk for l in g.labels],
+            }
+            for g in groups
+        ],
+        "stocks": list(stocks.values()),
+        "labels": len(labels),
+        "sheets": sum(g.sheet_count for g in groups),
+        "cleared": {"labels": len(cleared), "cleared_at": max(e.cleared_at for e in cleared)} if cleared else None,
+    }
+
+
+def _same_entry(entry: LabelBatchEntry):
+    """The user's other entries in the current batch for the same thing and template."""
+    return LabelBatchEntry.objects.filter(
+        owner_id=entry.owner_id, cleared_at__isnull=True, box_id=entry.box_id, location_id=entry.location_id,
+        template_id=entry.template_id,
+    ).exclude(pk=entry.pk)
+
+
+@api.get("/label-batch", response=LabelBatchOut, tags=["label batch"])
+def get_label_batch(request):
+    """Your print batch: labels collected to print together, laid out to use as few sheets as possible."""
+    return _batch_out(request.user)
+
+
+@api.post("/label-batch/entries", response=LabelBatchOut, tags=["label batch"])
+def add_to_label_batch(request, data: BatchAddIn):
+    """Add boxes and locations to your print batch. One already in it with the same template stays as it is."""
+    with transaction.atomic():
+        for item in data.entries:
+            code = item.code.upper()
+            if item.type == "box":
+                thing = get_object_or_404(Box, code=code)
+            else:
+                thing = get_object_or_404(Location, code=code)
+            template = (
+                get_object_or_404(LabelTemplate, slug=item.template) if item.template else _would_print_with(thing)
+            )
+            if template is None:
+                raise HttpError(400, "There are no label templates yet")
+            entry = LabelBatchEntry(owner=request.user, template=template, **{item.type: thing})
+            if not _same_entry(entry).exists():
+                entry.save()
+    return _batch_out(request.user)
+
+
+def _entry(request, entry_id: int) -> LabelBatchEntry:
+    return get_object_or_404(LabelBatchEntry, pk=entry_id, owner=request.user, cleared_at__isnull=True)
+
+
+@api.patch("/label-batch/entries/{entry_id}", response=LabelBatchOut, tags=["label batch"])
+def change_label_batch_entry(request, entry_id: int, data: BatchEntryPatch):
+    """Print one entry with another template. If that makes it the same as another entry, the two become one."""
+    with transaction.atomic():
+        entry = _entry(request, entry_id)
+        entry.template = get_object_or_404(LabelTemplate, slug=data.template)
+        if _same_entry(entry).exists():
+            entry.delete()
+        else:
+            entry.save(update_fields=["template"])
+    return _batch_out(request.user)
+
+
+@api.delete("/label-batch/entries/{entry_id}", response=LabelBatchOut, tags=["label batch"])
+def remove_from_label_batch(request, entry_id: int):
+    _entry(request, entry_id).delete()
+    return _batch_out(request.user)
+
+
+class BatchRemoveIn(Schema):
+    ids: list[int] = Field(max_length=MAX_BATCH_ADD, description="Entry ids; any not in your batch are ignored")
+
+
+@api.post("/label-batch/remove", response=LabelBatchOut, tags=["label batch"])
+def remove_several_from_label_batch(request, data: BatchRemoveIn):
+    """Take several entries out of your print batch at once."""
+    LabelBatchEntry.objects.filter(owner=request.user, cleared_at__isnull=True, pk__in=data.ids).delete()
+    return _batch_out(request.user)
+
+
+@api.post("/label-batch/clear", response=LabelBatchOut, tags=["label batch"])
+def clear_label_batch(request):
+    """Empty your print batch. It is kept as the last cleared batch, which can be restored, until the next clear."""
+    with transaction.atomic():
+        current = LabelBatchEntry.objects.filter(owner=request.user, cleared_at__isnull=True)
+        if current.exists():  # clearing an empty batch keeps the one cleared before
+            LabelBatchEntry.objects.filter(owner=request.user, cleared_at__isnull=False).delete()
+            current.update(cleared_at=timezone.now())
+    return _batch_out(request.user)
+
+
+@api.post("/label-batch/restore", response=LabelBatchOut, tags=["label batch"])
+def restore_label_batch(request):
+    """Put the last cleared batch back, added to whatever is in the batch now."""
+    with transaction.atomic():
+        for entry in LabelBatchEntry.objects.filter(owner=request.user, cleared_at__isnull=False):
+            entry.cleared_at = None
+            if _same_entry(entry).exists():
+                entry.delete()
+            else:
+                entry.save(update_fields=["cleared_at"])
+    return _batch_out(request.user)
+
+
+@api.get("/label-batch.pdf", include_in_schema=False)
+def label_batch_pdf(request, stock: str | None = None):
+    """Your whole print batch as one PDF, or only the sheets of one stock size (e.g. stock=100x150).
+
+    Each page is the size of its stock, sheets of the same stock one after another. Opening it
+    counts as printing, as with labels.pdf: each label is recorded with its own template.
+    The batch itself is left as it is.
+    """
+    labels, _ = _batch_labels(list(_batch(request.user).filter(cleared_at__isnull=True)))
+    groups = [g for g in plan_sheets(labels) if stock is None or g.stock == stock]
+    if not groups:
+        raise HttpError(400, "Nothing to print: the print batch is empty")
+    pdf, read = render_batch_pdf(groups)
+    by_template: dict[int, tuple[LabelTemplate, list, list]] = {}
+    for label, fields in read:
+        _, things, used = by_template.setdefault(label.template.pk, (label.template, [], []))
+        things.append(label.thing)
+        used.append(fields)
+    for template, things, used in by_template.values():
+        record_prints(template, things, used, request.user)
+    response = HttpResponse(pdf, content_type="application/pdf")
+    response["Content-Disposition"] = 'inline; filename="label-batch.pdf"'
+    return response

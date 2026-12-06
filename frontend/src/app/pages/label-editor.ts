@@ -88,7 +88,8 @@ const WIDE_ENOUGH = '(min-width: 900px)';
       grid-template-columns: 260px minmax(0, 1fr) 330px;
       grid-template-rows: auto auto minmax(0, 1fr);
       grid-template-areas: 'top top top' 'left samples right' 'left centre right';
-      height: calc(100dvh - 92px); min-height: 560px;
+      /* Less the print batch bar, when it is shown along the bottom. */
+      height: calc(100dvh - 92px - var(--batch-tray, 0px)); min-height: 560px;
     }
     .top { grid-area: top; display: flex; align-items: center; gap: 8px; min-width: 0; }
     .top h1 { margin: 0 8px 0 6px; font-size: 1.2rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
