@@ -2,14 +2,15 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { Api } from '../api/api';
-import { createBox, listBoxes, listLocations, search } from '../api/functions';
-import { BoxSummary, LocationOut, SearchHit } from '../api/models';
+import { createBox, getLocation, listBoxes, listLocations, search } from '../api/functions';
+import { BoxSummary, LocationDetail, LocationOut, SearchHit } from '../api/models';
+import { AddBoxes } from '../components/add-boxes';
 import { BoxCard } from '../components/box-card';
 import { SearchResult } from '../components/search-result';
 import { errorText } from '../session';
 
 @Component({
-  imports: [FormsModule, BoxCard, SearchResult],
+  imports: [FormsModule, AddBoxes, BoxCard, SearchResult],
   template: `
     <div class="row">
       <input class="grow" type="search" placeholder="Search boxes, drawers and contents, e.g. scissors"
@@ -50,7 +51,12 @@ import { errorText } from '../session';
     }
 
     <form class="card stack" (ngSubmit)="add()">
-      <h2>New box</h2>
+      <div class="row">
+        <h2 class="grow">New box</h2>
+        @if (!several()) {
+          <button type="button" class="link" (click)="openSeveral()">Add several at once</button>
+        }
+      </div>
       <input name="name" [(ngModel)]="name" placeholder="Name, e.g. Christmas lights" required />
       <textarea name="description" [(ngModel)]="description" rows="2" placeholder="Short description for the label"></textarea>
       <select name="location" [(ngModel)]="newLocationId">
@@ -61,10 +67,22 @@ import { errorText } from '../session';
       </select>
       <button class="primary" [disabled]="!name.trim()">Add box</button>
     </form>
+
+    @if (several()) {
+      <app-add-boxes [location]="target()" [startOpen]="true" (added)="addedSeveral()">
+        <select aria-label="Where they go" [ngModel]="targetId()" (ngModelChange)="pickTarget($event)">
+          <option [ngValue]="null">Choose where they go</option>
+          @for (l of locations(); track l.id) {
+            <option [ngValue]="l.id">{{ l.path }}</option>
+          }
+        </select>
+      </app-add-boxes>
+    }
   `,
   styles: `
     .found, .related { margin: 20px 0 0; color: var(--muted); font-size: .95rem; }
     .found { margin-top: 4px; }
+    h2.grow { margin: 0; }
   `,
 })
 export class HomePage {
@@ -83,6 +101,10 @@ export class HomePage {
   protected description = '';
   protected newLocationId: number | null = null;
   private timer?: ReturnType<typeof setTimeout>;
+  /** "Add several at once": shown once asked for, adding to the location picked in it. */
+  protected several = signal(false);
+  protected targetId = signal<number | null>(null);
+  protected target = signal<LocationDetail | null>(null);
 
   constructor() {
     this.load();
@@ -114,6 +136,30 @@ export class HomePage {
     } catch (e) {
       this.error.set(errorText(e));
     }
+  }
+
+  openSeveral() {
+    this.several.set(true);
+    this.pickTarget(this.newLocationId ?? this.locationId());
+  }
+
+  /** Fetches the picked location, for its free slots and what is already there. */
+  async pickTarget(id: number | null) {
+    this.targetId.set(id);
+    this.target.set(null);
+    const code = this.locations().find((l) => l.id === id)?.code;
+    if (!code) return;
+    try {
+      const location = await this.api.invoke(getLocation, { code });
+      if (this.targetId() === id) this.target.set(location);
+    } catch (e) {
+      this.error.set(errorText(e));
+    }
+  }
+
+  addedSeveral() {
+    this.load();
+    this.pickTarget(this.targetId());
   }
 
   async add() {

@@ -581,6 +581,58 @@
         ]
       }
     },
+    "/api/locations/code/{code}/boxes": {
+      "post": {
+        "operationId": "add_several_boxes",
+        "summary": "Add Several Boxes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BoxSummary"
+                  },
+                  "title": "Response",
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "description": "Add several boxes to this location in one step, e.g. names pasted one per line.\n\nEach is an ordinary box, created and recorded as one added on its own would be. With\n`fill_slots`, the free slots are worked out here, as they are added. Either all are added or,\nif any is refused (e.g. too few free cells in the grid), none.",
+        "tags": [
+          "boxes"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeveralBoxesIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/boxes/{code}": {
       "get": {
         "operationId": "get_box",
@@ -2954,6 +3006,31 @@
           "related"
         ],
         "title": "SearchHit",
+        "type": "object"
+      },
+      "SeveralBoxesIn": {
+        "description": "Several boxes at once, in one location: one name each, e.g. pasted one per line.",
+        "properties": {
+          "names": {
+            "description": "One per box, in order. Spaces around a name are trimmed and blank ones skipped.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Names",
+            "type": "array"
+          },
+          "fill_slots": {
+            "default": false,
+            "description": "Put each in the next free slot, in order: in a grid, the empty cells row by row from A1; otherwise the lowest numbers nothing here has. Decided when they are added.",
+            "title": "Fill Slots",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "names"
+        ],
+        "title": "SeveralBoxesIn",
         "type": "object"
       },
       "BoxPatch": {

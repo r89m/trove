@@ -29,6 +29,8 @@ export type { ListBoxes$Params as ListBoxes$Params } from './fn/boxes/list-boxes
 export { listBoxes as listBoxes } from './fn/boxes/list-boxes';
 export type { CreateBox$Params as CreateBox$Params } from './fn/boxes/create-box';
 export { createBox as createBox } from './fn/boxes/create-box';
+export type { AddSeveralBoxes$Params as AddSeveralBoxes$Params } from './fn/boxes/add-several-boxes';
+export { addSeveralBoxes as addSeveralBoxes } from './fn/boxes/add-several-boxes';
 export type { GetBox$Params as GetBox$Params } from './fn/boxes/get-box';
 export { getBox as getBox } from './fn/boxes/get-box';
 export type { DeleteBox$Params as DeleteBox$Params } from './fn/boxes/delete-box';

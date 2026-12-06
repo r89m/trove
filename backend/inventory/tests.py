@@ -484,6 +484,91 @@ class NumberedLocationsTests(TestCase):
         self.assertEqual(r.json()[-1]["kind"], "other")
 
 
+class SeveralBoxesTests(TestCase):
+    """"Add several boxes": ordinary boxes in one location, one per name, optionally in the free slots."""
+
+    def setUp(self):
+        self.client = Client()
+        self.user = get_user_model().objects.create_user("sam", password="correct horse battery")
+        self.client.login(username="sam", password="correct horse battery")
+        self.rack = Location.objects.create(name="Rack", kind="unit")
+
+    def add(self, names, location=None, **body):
+        return post(self.client, f"/api/locations/code/{(location or self.rack).code}/boxes", {"names": names, **body})
+
+    def test_adds_boxes_by_name_unplaced(self):
+        r = self.add(["  Tins ", "", "   ", "Cables\t", "Wrapping  paper"])
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual([(b["name"], b["position"], b["location_path"]) for b in r.json()],
+                         [("Tins", None, "Rack"), ("Cables", None, "Rack"), ("Wrapping paper", None, "Rack")])
+        boxes = list(self.rack.boxes.all())
+        self.assertEqual(len(boxes), 3)
+        self.assertEqual(len({b.code for b in boxes}), 3)
+        # Recorded as arriving here, like a box added on its own.
+        self.assertEqual(MoveEvent.objects.filter(to_location=self.rack, moved_by=self.user).count(), 3)
+        # And listed as never printed, ready for labels.
+        never = [t["code"] for t in self.client.get("/api/label-status").json() if t["state"] == "never"]
+        self.assertTrue({b.code for b in boxes} <= set(never))
+
+    def test_same_names_are_allowed(self):
+        Box.objects.create(name="Tins", location=self.rack)
+        r = self.add(["Tins", "Tins"])
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.rack.boxes.filter(name="Tins").count(), 3)
+
+    def test_fills_free_grid_cells_in_reading_order(self):
+        self.rack.grid_columns, self.rack.grid_rows = 2, 3
+        self.rack.save()
+        Box.objects.create(name="Old", location=self.rack, position=1)  # A1
+        Location.objects.create(name="Drawer", parent=self.rack, position=4)  # B2
+        r = self.add(["One", "Two", "Three"], fill_slots=True)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual([(b["name"], b["grid_ref"]) for b in r.json()], [("One", "B1"), ("Two", "A2"), ("Three", "A3")])
+
+    def test_refuses_when_the_grid_is_short_of_cells(self):
+        self.rack.grid_columns, self.rack.grid_rows = 2, 2
+        self.rack.save()
+        Box.objects.create(name="Old", location=self.rack, position=3)
+        r = self.add(["A", "B", "C", "D"], fill_slots=True)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("3 free cells, not enough for 4", r.json()["detail"])
+        self.assertEqual(self.rack.boxes.count(), 1)
+        # Unplaced, they fit.
+        self.assertEqual(self.add(["A", "B", "C", "D"]).status_code, 200)
+
+    def test_fills_the_lowest_free_numbers_without_a_grid(self):
+        Box.objects.create(name="Old", location=self.rack, position=1)
+        Location.objects.create(name="Shelf", parent=self.rack, position=3)
+        Box.objects.create(name="Unplaced", location=self.rack)
+        r = self.add(["X", "Y", "Z"], fill_slots=True)
+        self.assertEqual([(b["name"], b["position"]) for b in r.json()], [("X", 2), ("Y", 4), ("Z", 5)])
+
+    def test_all_or_none(self):
+        with mock.patch("inventory.api.MoveEvent.objects.create", side_effect=[mock.DEFAULT, RuntimeError("boom")]):
+            with self.assertRaises(RuntimeError):
+                self.add(["One", "Two"])
+        self.assertFalse(self.rack.boxes.exists())
+
+    def test_refuses_bad_requests(self):
+        for names, status in (
+            ([], 400),
+            (["", "  "], 400),
+            ([f"Box {n}" for n in range(51)], 400),
+            (["x" * 101], 400),
+            ("Tins", 422),
+        ):
+            with self.subTest(names=names):
+                self.assertEqual(self.add(names).status_code, status)
+        self.assertFalse(Box.objects.exists())
+        self.assertEqual(post(self.client, "/api/locations/code/NOPE/boxes", {"names": ["A"]}).status_code, 404)
+        self.assertEqual(post(Client(), f"/api/locations/code/{self.rack.code}/boxes", {"names": ["A"]}).status_code, 401)
+
+    def test_up_to_the_limit(self):
+        r = self.add([f"Box {n}" for n in range(1, 51)] + [""] * 10, fill_slots=True)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([b["position"] for b in r.json()], list(range(1, 51)))
+
+
 class GridTests(TestCase):
     """A drawer unit laid out as a grid of cells, with removable drawers (boxes) in them."""
 

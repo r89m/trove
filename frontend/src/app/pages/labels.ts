@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { Api } from '../api/api';
 import { labelsToPrint, listBoxes, listLocations } from '../api/functions';
@@ -159,6 +159,8 @@ export class LabelsPage {
   private api = inject(Api);
   protected session = inject(Session);
   private printer = viewChild.required<LabelPrint>('main');
+  /** Boxes to start with ticked, from the `boxes` query parameter: codes separated by commas, e.g. after adding several. */
+  readonly preselect = input<string | undefined>(undefined, { alias: 'boxes' });
   protected boxes = signal<BoxSummary[]>([]);
   protected locations = signal<LocationOut[]>([]);
   protected boxSel = signal(new Set<string>());
@@ -252,6 +254,10 @@ export class LabelsPage {
   });
 
   constructor() {
+    effect(() => {
+      const codes = (this.preselect() ?? '').split(',').map((c) => c.trim().toUpperCase()).filter((c) => c);
+      if (codes.length) untracked(() => this.boxSel.set(new Set(codes)));
+    });
     this.api.invoke(listBoxes).then((b) => this.boxes.set(b));
     this.api.invoke(listLocations).then((l) => this.locations.set(l));
     this.loadNeeds();

@@ -33,6 +33,7 @@ export type { PhotoOut } from './models/photo-out';
 export type { QrElement } from './models/qr-element';
 export type { SearchHit } from './models/search-hit';
 export type { SessionOut } from './models/session-out';
+export type { SeveralBoxesIn } from './models/several-boxes-in';
 export type { ShareIn } from './models/share-in';
 export type { ShareOut } from './models/share-out';
 export type { SlotOut } from './models/slot-out';

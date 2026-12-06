@@ -385,6 +385,24 @@ class BoxIn(Schema):
     position: int | None = Field(None, ge=1)
 
 
+# Most boxes "Add several boxes" creates in one go.
+MAX_SEVERAL_BOXES = 50
+
+
+class SeveralBoxesIn(Schema):
+    """Several boxes at once, in one location: one name each, e.g. pasted one per line."""
+
+    names: list[str] = Field(
+        max_length=MAX_SEVERAL_BOXES * 4,
+        description="One per box, in order. Spaces around a name are trimmed and blank ones skipped.",
+    )
+    fill_slots: bool = Field(
+        False,
+        description="Put each in the next free slot, in order: in a grid, the empty cells row by row from A1; "
+        "otherwise the lowest numbers nothing here has. Decided when they are added.",
+    )
+
+
 class BoxPatch(Schema):
     """Only the fields sent are changed. Send `position: null` to clear the slot."""
 
@@ -900,8 +918,8 @@ def search_results(q: str, within: set[int] | None = None) -> list[dict]:
 NO_SLOT_WITHOUT_LOCATION = "Give the box a location before giving it a slot"
 
 
-@api.post("/boxes", response=BoxDetail, tags=["boxes"])
-def create_box(request, data: BoxIn):
+def _new_box(request, data: BoxIn) -> Box:
+    """A new box, checked and recorded as arriving in its location; one path for one box or several."""
     if data.location_id is not None and not Location.objects.filter(pk=data.location_id).exists():
         raise HttpError(400, "Location does not exist")
     if data.position is not None and data.location_id is None:
@@ -913,6 +931,58 @@ def create_box(request, data: BoxIn):
             box=box, to_location=box.location, to_path=box.location.path, moved_by=request.user
         )
     return box
+
+
+@api.post("/boxes", response=BoxDetail, tags=["boxes"])
+def create_box(request, data: BoxIn):
+    return _new_box(request, data)
+
+
+def _free_slots(location: Location, count: int) -> list[int]:
+    """The first `count` positions with nothing directly in this location at them: in a grid, its
+    empty cells row by row; otherwise the lowest unused numbers. Fewer when the grid is short of cells."""
+    taken = set(location.children.exclude(position=None).values_list("position", flat=True))
+    taken |= set(location.boxes.exclude(position=None).values_list("position", flat=True))
+    last = location.cell_count if location.has_grid else len(taken) + count
+    return [p for p in range(1, last + 1) if p not in taken][:count]
+
+
+@api.post("/locations/code/{code}/boxes", response=list[BoxSummary], tags=["boxes"])
+def add_several_boxes(request, code: str, data: SeveralBoxesIn):
+    """Add several boxes to this location in one step, e.g. names pasted one per line.
+
+    Each is an ordinary box, created and recorded as one added on its own would be. With
+    `fill_slots`, the free slots are worked out here, as they are added. Either all are added or,
+    if any is refused (e.g. too few free cells in the grid), none.
+    """
+    location = _location(code)
+    names = [" ".join(n.split()) for n in data.names]
+    names = [n for n in names if n]
+    if not names:
+        raise HttpError(400, "Give at least one name, one per line")
+    if len(names) > MAX_SEVERAL_BOXES:
+        raise HttpError(400, f"Add at most {MAX_SEVERAL_BOXES} boxes at a time")
+    name_length = Box._meta.get_field("name").max_length
+    too_long = [n for n in names if len(n) > name_length]
+    if too_long:
+        raise HttpError(400, f"A name can be at most {name_length} characters: {too_long[0][:30]}…")
+    with transaction.atomic():
+        positions: list[int | None] = [None] * len(names)
+        if data.fill_slots:
+            positions = _free_slots(location, len(names))
+            if len(positions) < len(names):
+                free = len(positions)
+                raise HttpError(
+                    400,
+                    f"{location.name} has {free} free {'cell' if free == 1 else 'cells'}, not enough for "
+                    f"{len(names)} boxes. Add fewer, or add them without filling the free cells.",
+                )
+        created = [
+            _new_box(request, BoxIn(name=name, location_id=location.pk, position=position))
+            for name, position in zip(names, positions)
+        ]
+    by_pk = _boxes().in_bulk([b.pk for b in created])
+    return [by_pk[b.pk] for b in created]
 
 
 @api.get("/boxes/{code}", response=BoxDetail, tags=["boxes"])
