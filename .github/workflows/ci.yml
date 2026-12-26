@@ -94,6 +94,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Dependabot leaves TypeScript's major and minor alone (.github/dependabot.yml). This fails
+      # when an Angular update allows a newer one, so that it is not left behind.
+      - name: Fail if Angular allows a newer TypeScript
+        run: node scripts/check-typescript.mjs
+
       # The schema the backend job just exported replaces the committed one; regenerating the
       # client from it must change nothing, or someone forgot to regenerate after an API change.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

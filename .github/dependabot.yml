@@ -29,6 +29,7 @@ updates:
         patterns: ["*"]
     # Angular says which TypeScript it builds with (a range one minor wide), so a newer one breaks
     # `npm ci`. It moves by hand, with the Angular version that allows it; patches still come.
+    # CI says when that is (frontend/scripts/check-typescript.mjs).
     ignore:
       - dependency-name: typescript
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
