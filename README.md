@@ -27,7 +27,7 @@ All data (SQLite database and photos) lives in the `data` volume.
 Every push to `main` runs the tests and builds (`.github/workflows/ci.yml`); if they pass, GitHub
 publishes both images to GitHub Container Registry, for amd64 and arm64:
 
-    ghcr.io/<owner>/<repo>-api    ghcr.io/<owner>/<repo>-web     tags: latest, and the full commit SHA
+    ghcr.io/<owner>/<repo>-api    ghcr.io/<owner>/<repo>-web     tags: latest, and <date>-<short commit>, e.g. 2026-12-26-a9517df
 
 The home server pulls them itself, on a timer: GitHub never connects to the server and holds no
 credentials for it, so the server can stay unreachable from the internet. Everything the server needs
@@ -70,7 +70,7 @@ to `compose.yaml`). The api container runs as user 1000, so the folder must be w
 **Unraid.** Install the Docker Compose Manager plugin, put `compose.yaml` and `.env` in a stack, and
 set `DATA_DIR` to a folder in appdata, e.g. `/mnt/user/appdata/trove`. Keep the appdata share on
 one pool (the usual cache-only setup), as for any app with a database. There is no systemd, so run
-`update.sh` from the User Scripts plugin on a schedule, or fix `IMAGE_TAG` to a commit and update
+`update.sh` from the User Scripts plugin on a schedule, or fix `IMAGE_TAG` to a version and update
 by hand.
 
 ### How updates work
@@ -100,8 +100,10 @@ the rest of the server.
 
 If an update does not come up, `update.sh` prints the steps, with the actual values filled in:
 
-1. In `.env`, set `IMAGE_TAG` to the full commit SHA that was running before (also in the backup's file
-   name, shortened; the tags are listed on the package page in GitHub).
+1. In `.env`, set `IMAGE_TAG` to the tag of the version that was running before: its commit's date and
+   short hash, e.g. `2026-12-26-a9517df` (the hash is also in the backup's file name; the tags are listed
+   on the package page in GitHub). Images published before the tags were dated are tagged with their
+   full commit SHA instead.
 2. Only if the new version changed the database (a migration), put the backup back:
 
        docker compose stop
@@ -109,7 +111,7 @@ If an update does not come up, `update.sh` prints the steps, with the actual val
 
 3. `docker compose up -d --wait`
 
-While `IMAGE_TAG` names a commit, `update.sh` leaves that version in place. Set it back to `latest`
+While `IMAGE_TAG` names a version, `update.sh` leaves that version in place. Set it back to `latest`
 once `main` is fixed.
 
 The data is a folder on the host (`DATA_DIR`), so it survives updates, re-creating the containers

@@ -54,6 +54,7 @@ short() { [ -n "$1" ] && printf '%.12s' "${1#sha256:}" || printf 'unknown'; }
 
 changes=""     # one line per service that will change
 old_revision="" # the commit the api was running, for the rollback advice
+old_image=""    # and its image, for that version's tag
 unhealthy=""
 for service in $(docker compose config --services); do
 	# `config --images web` also lists api (web depends on it); compose.yaml names each image <prefix>-<service>.
@@ -64,7 +65,8 @@ for service in $(docker compose config --services); do
 	if [ -z "$container" ]; then
 		stopped=$(docker compose ps --all --quiet "$service" | head -n 1)
 		if [ "$service" = api ] && [ -n "$stopped" ]; then
-			old_revision=$(label "$(docker inspect --format '{{.Image}}' "$stopped")" org.opencontainers.image.revision)
+			old_image=$(docker inspect --format '{{.Image}}' "$stopped")
+			old_revision=$(label "$old_image" org.opencontainers.image.revision)
 		fi
 		changes="$changes$service: not running, starting $(short "$(label "$want_id" org.opencontainers.image.revision)")"$'\n'
 		continue
@@ -73,7 +75,7 @@ for service in $(docker compose config --services); do
 	have_hash=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$container")
 	want_hash=$(docker compose config --hash "$service" | awk '{print $2}')
 	have_rev=$(label "$have_id" org.opencontainers.image.revision)
-	[ "$service" = api ] && old_revision=$have_rev
+	[ "$service" = api ] && old_revision=$have_rev && old_image=$have_id
 	if [ "$have_id" != "$want_id" ]; then
 		want_rev=$(label "$want_id" org.opencontainers.image.revision)
 		line="$service: $(short "${have_rev:-$have_id}") -> $(short "${want_rev:-$want_id}")"
@@ -155,10 +157,17 @@ rollback_help() {
 		docker compose logs --no-color --tail 40 api || true
 		echo
 		echo "To go back to the version that was running before (run these in $PWD):"
-		if [ -n "$old_revision" ]; then
-			echo "  1. In .env, set IMAGE_TAG=$old_revision"
+		# The tag is the image's version label (2026-12-26-a9517df). Images from before the tags
+		# were dated have no such label, and are tagged with their full commit SHA.
+		old_tag=$(label "$old_image" org.opencontainers.image.version)
+		case $old_tag in
+		[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*) ;;
+		*) old_tag=$old_revision ;;
+		esac
+		if [ -n "$old_tag" ]; then
+			echo "  1. In .env, set IMAGE_TAG=$old_tag"
 		else
-			echo "  1. In .env, set IMAGE_TAG to the commit SHA of the previous version (its tag in GitHub Container Registry)"
+			echo "  1. In .env, set IMAGE_TAG to the tag of the previous version (listed on the package page in GitHub Container Registry)"
 		fi
 		if [ -n "$backup" ]; then
 			echo "  2. If the new version may have changed the database (a migration), put the backup back:"
@@ -166,7 +175,7 @@ rollback_help() {
 			echo "       docker compose run --rm --no-deps -T api sh -c 'cat > /data/db.sqlite3 && rm -f /data/db.sqlite3-wal /data/db.sqlite3-shm' < $backup"
 		fi
 		echo "  3. docker compose up -d --wait"
-		echo "While IMAGE_TAG names a commit, update.sh leaves that version in place; set it back to latest once main is fixed."
+		echo "While IMAGE_TAG names a version, update.sh leaves that version in place; set it back to latest once main is fixed."
 	} >&2
 }
 if ! up_output=$(docker compose up --detach --remove-orphans --wait --wait-timeout "$WAIT_TIMEOUT" 2>&1); then

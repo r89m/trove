@@ -155,6 +155,10 @@ jobs:
         id: meta
         with:
           images: ${{ env.IMAGE_NAME }}
+          # Not pushed from here (the publish job tags): this sets the image's version label to the
+          # tag it will get, which is how deploy/update.sh names the version to roll back to.
+          tags: |
+            type=raw,value={{commit_date 'YYYY-MM-DD' tz='UTC'}}-{{sha}}
           labels: |
             org.opencontainers.image.title=${{ github.event.repository.name }}-${{ matrix.image }}
             org.opencontainers.image.licenses=MIT
@@ -221,9 +225,11 @@ jobs:
         id: meta
         with:
           images: ${{ env.IMAGE_NAME }}
+          # latest, and the commit's date (UTC) with its short hash, e.g. 2026-12-26-a9517df. The
+          # priority makes the dated one this step's `version` output.
           tags: |
             type=raw,value=latest
-            type=sha,format=long,prefix=
+            type=raw,value={{commit_date 'YYYY-MM-DD' tz='UTC'}}-{{sha}},priority=300
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -238,15 +244,19 @@ jobs:
         working-directory: ${{ runner.temp }}/digests
         env:
           SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           # shellcheck disable=SC2046
           docker buildx imagetools create \
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             --annotation "index:org.opencontainers.image.source=$SOURCE" \
             --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
             --annotation "index:org.opencontainers.image.licenses=MIT" \
             --annotation "index:org.opencontainers.image.description=Household storage manager, ${IMAGE_NAME##*-} image" \
             $(printf "$IMAGE_NAME@sha256:%s " *)
 
       - name: Inspect
-        run: docker buildx imagetools inspect "$IMAGE_NAME:$GITHUB_SHA"
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: docker buildx imagetools inspect "$IMAGE_NAME:$VERSION"
