@@ -12,23 +12,23 @@
   "private": true,
   "packageManager": "npm@11.20.0",
   "dependencies": {
-    "@angular/cdk": "^22.3.0",
-    "@angular/common": "^22.3.0",
-    "@angular/compiler": "^22.3.0",
-    "@angular/core": "^22.3.0",
-    "@angular/forms": "^22.3.0",
-    "@angular/platform-browser": "^22.3.0",
-    "@angular/router": "^22.3.0",
+    "@angular/cdk": "^22.3.5",
+    "@angular/common": "^22.3.4",
+    "@angular/compiler": "^22.3.4",
+    "@angular/core": "^22.3.4",
+    "@angular/forms": "^22.3.4",
+    "@angular/platform-browser": "^22.3.4",
+    "@angular/router": "^22.3.4",
     "rxjs": "~7.8.0",
     "tslib": "^2.3.0",
-    "zxing-wasm": "3.1.8"
+    "zxing-wasm": "3.1.9"
   },
   "devDependencies": {
-    "@angular/build": "^22.3.0",
-    "@angular/cli": "^22.3.0",
-    "@angular/compiler-cli": "^22.3.0",
-    "ng-openapi-gen": "^1.1.0",
-    "prettier": "^3.8.1",
+    "@angular/build": "^22.3.2",
+    "@angular/cli": "^22.3.2",
+    "@angular/compiler-cli": "^22.3.4",
+    "ng-openapi-gen": "^1.1.1",
+    "prettier": "^3.10.3",
     "typescript": "~6.0.2"
   }
 }
