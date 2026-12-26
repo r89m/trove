@@ -17,6 +17,7 @@ export const FIELDS: readonly { name: FieldName; label: string }[] = [
   { name: 'description', label: 'Description' },
   { name: 'code', label: 'Code' },
   { name: 'location', label: 'Location' },
+  { name: 'location_name', label: 'Location name' },
   { name: 'position', label: 'Position' },
   { name: 'position_in', label: 'Position in' },
   { name: 'position_text', label: 'Position text' },

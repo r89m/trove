@@ -3835,7 +3835,8 @@
                   "position",
                   "position_in",
                   "position_text",
-                  "behind"
+                  "behind",
+                  "location_name"
                 ],
                 "type": "string"
               },
@@ -4047,7 +4048,8 @@
                   "position",
                   "position_in",
                   "position_text",
-                  "behind"
+                  "behind",
+                  "location_name"
                 ],
                 "type": "string"
               },
@@ -4124,7 +4126,8 @@
                   "position",
                   "position_in",
                   "position_text",
-                  "behind"
+                  "behind",
+                  "location_name"
                 ],
                 "type": "string"
               },

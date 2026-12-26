@@ -409,7 +409,7 @@ class LabelTemplate(models.Model):
     """One label design for one stock size.
 
     `html` is a Django template rendered once per label with: name, description, code,
-    location (where the thing is), url, qr (an image URL; with qr_glyph, the code has a box or a
+    location (where the thing is, as a path), location_name (that place's own name), url, qr (an image URL; with qr_glyph, the code has a box or a
     map pin in its middle), and the thing's slot in its parent:
     position (the slot as shown: a number, or the grid cell such as "B3" when the parent has a
     grid; None when it has no slot), position_in (where the slot is: the parent's name, plus the

@@ -118,6 +118,9 @@ class Label:
     # "box" or "location": which glyph the QR code gets when the template asks for one. Not a
     # field templates print (it is not in LABEL_FIELDS), since a thing never changes kind.
     kind: str = "box"
+    # Just the name of the place it is in ("Front"), where `location` is the whole path to it. Last,
+    # so that labels built by position keep meaning what they did.
+    location_name: str = ""
 
 
 def _slot_place(parent: Location) -> str:
@@ -151,6 +154,7 @@ def box_label(box: Box) -> Label:
         box.code,
         box.url,
         box.location.path if box.location else "",
+        location_name=box.location.name if box.location else "",
         **_slot(box.position, box.location),
         kind="box",
     )
@@ -159,7 +163,9 @@ def box_label(box: Box) -> Label:
 def location_label(location: Location) -> Label:
     parent = location.parent.path if location.parent else ""
     return Label(
-        location.name, parent, location.code, location.url, parent, **_slot(location.position, location.parent),
+        location.name, parent, location.code, location.url, parent,
+        location_name=location.parent.name if location.parent else "",
+        **_slot(location.position, location.parent),
         kind="location",
     )
 
@@ -176,6 +182,7 @@ FIELD_NAMES = {
     "code": "Code",
     "url": "QR code link",
     "location": "Location",
+    "location_name": "Location name",
     "position": "Position",
     "position_in": "Position in",
     "position_text": "Slot",

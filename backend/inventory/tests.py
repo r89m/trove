@@ -383,6 +383,11 @@ class LabelTests(TestCase):
         back = Location.objects.create(name="Back", parent=unit, kind="other", position=2)
         deep = box_label(Box.objects.create(name="Screws", location=back, position=3))
         self.assertEqual((deep.position, deep.position_in), ("3", "Tool unit › Back"))
+        # The place's own name, without the path to it.
+        self.assertEqual((deep.location, deep.location_name), ("Tool unit › Back", "Back"))
+        self.assertEqual(location_label(back).location_name, "Tool unit")
+        self.assertEqual(location_label(unit).location_name, "")
+        self.assertEqual(box_label(Box.objects.create(name="Nowhere")).location_name, "")
         self.assertEqual(location_label(back).position_in, "Tool unit")
         loose = box_label(Box.objects.create(name="Loose", location=unit))
         self.assertEqual((loose.position, loose.position_text), (None, ""))

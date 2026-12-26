@@ -354,7 +354,8 @@ compiled to WebAssembly (`zxing-wasm`; iOS Safari, Firefox): about 1 MB, served 
 
 Templates are rows in the database, edited in Django admin under **Label templates**.
 Each has a page size, a label size, and an HTML/CSS body rendered once per label with
-`name`, `description`, `code`, `location`, `url` and `qr` available, plus the thing's slot in
+`name`, `description`, `code`, `location` (the whole path to where it is), `location_name` (just that
+place's own name, e.g. "Front"), `url` and `qr` available, plus the thing's slot in
 its parent: `position` (the slot as shown: a number, or the grid cell such as "B3" when the
 parent has a grid; empty when it has no slot or is not placed in the grid), `position_in` (where that
 slot is: the parent's name, with the grandparent's in front when the parent is a part of a
@@ -404,7 +405,7 @@ server or fetch anything from the network; such an image or stylesheet is simply
 label, three strips, six squares, or two 150×50 strips) with a starter layout of QR code, name,
 description, slot badge, location and code. Elements are placed in millimetres from the label's top-left:
 QR code, text, and lines or boxes. Text can hold fields in braces — `{name}`, `{description}`, `{code}`,
-`{location}`, `{position}`, `{position_in}`, `{position_text}`, `{behind}` — and has a size, line height,
+`{location}`, `{location_name}`, `{position}`, `{position_in}`, `{position_text}`, `{behind}` — and has a size, line height,
 letter spacing, bold, italic, capitals, monospace, alignment (across and down), wrap (else one line ending
 in "…"), border, corner radius, padding and white-on-black. Any element can be hidden when a field is empty,
 e.g. the slot badge when there is no slot. Text that does not fit is cut off at its box: there is no flowing

@@ -15,7 +15,7 @@ export interface QrElement {
   /**
    * Left out when this label field is empty
    */
-  hide_when_empty?: ('name' | 'description' | 'code' | 'location' | 'position' | 'position_in' | 'position_text' | 'behind' | null);
+  hide_when_empty?: ('name' | 'description' | 'code' | 'location' | 'position' | 'position_in' | 'position_text' | 'behind' | 'location_name' | null);
 
   /**
    * Unique within the layout
