@@ -168,13 +168,25 @@ const RENAMED = new Map<string, Tab>([['labels', 'settings']]);
               <span class="muted">Default label for boxes in here, and in the drawers or shelves inside it. Each can still pick another when printing.</span>
               <select name="defaultTemplate" [(ngModel)]="defaultTemplate">
                 <option [ngValue]="null">
-                  @if (l.label_default; as d) { None (inherit: {{ d.template_name }} from {{ d.location_name }}) } @else { None }
+                  @if (l.label_default; as d) { Inherit: {{ d.template_name }} } @else { Inherit (nothing set above) }
                 </option>
                 @for (t of templates(); track t.slug) {
                   <option [ngValue]="t.slug">{{ t.name }}</option>
                 }
               </select>
             </label>
+            <!-- l.label_default is what the locations above give: what Inherit means here. -->
+            @if (l.label_default; as d) {
+              <p class="muted">
+                @if (defaultTemplate === null) { Inherited from } @else { Instead of {{ d.template_name }}, from }
+                <a [routerLink]="['/location', d.location_code]" [queryParams]="{ tab: 'settings' }">{{ d.location_name }}</a>.
+              </p>
+            } @else if (defaultTemplate === null) {
+              <p class="muted">
+                @if (parent()) { No location above this one sets a default, so there is none. }
+                @else { This is a top-level location, so there is nothing to inherit: no default. }
+              </p>
+            }
             @if (templateError()) {
               <p class="error">{{ templateError() }}</p>
             }
