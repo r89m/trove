@@ -11,8 +11,8 @@ export type BatchThing = BatchEntryIn;
 
 /** How long the tray offers "Undo" after clearing. The Labels page offers to restore for much longer. */
 const UNDO_MS = 20_000;
-/** At most this often, coming back to the window fetches the batch again (it may have changed on another device). */
-const REFRESH_MS = 30_000;
+/** While the page is showing, the batch is fetched again this often: it may have changed on another device. */
+const POLL_MS = 7_000;
 
 /** Address of the batch PDF: all of it, or the sheets of one stock size (e.g. "100x150"). */
 export function batchPdfUrl(stock?: string): string {
@@ -48,7 +48,8 @@ export class PrintBatch {
 
   readonly entries = computed(() => this.state()?.entries ?? []);
   readonly count = computed(() => this.state()?.labels ?? 0);
-  private lastFetch = 0;
+  /** Goes up with every change made here, so a fetch that was under way during one is dropped. */
+  private changes = 0;
   private undoTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
@@ -57,21 +58,30 @@ export class PrintBatch {
       const signedIn = !!this.session.state()?.authenticated;
       untracked(() => (signedIn ? this.load() : this.state.set(null)));
     });
-    const back = () => {
-      if (document.visibilityState === 'visible' && this.state() && Date.now() - this.lastFetch > REFRESH_MS) this.load();
+    // Kept in step with other devices: fetched again on coming back to the page, and every few seconds while it shows.
+    const refresh = () => {
+      if (document.visibilityState === 'visible' && this.state() && !this.busy()) this.load();
     };
-    window.addEventListener('focus', back);
-    document.addEventListener('visibilitychange', back);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    setInterval(refresh, POLL_MS);
   }
 
   async load() {
-    this.lastFetch = Date.now();
+    if (this.loading) return;
+    this.loading = true;
+    const changes = this.changes;
     try {
-      this.state.set(await this.api.invoke(getLabelBatch));
+      const fresh = await this.api.invoke(getLabelBatch);
+      // Dropped if something was changed here meanwhile (that answer is newer), and left alone if nothing differs.
+      if (changes === this.changes && JSON.stringify(fresh) !== JSON.stringify(this.state())) this.state.set(fresh);
     } catch {
       // Not signed in any more, or offline: the tray just stays as it was.
+    } finally {
+      this.loading = false;
     }
   }
+  private loading = false;
 
   /** The entries for one box or location; with `template`, only those printing with it. */
   entriesFor(type: BatchThing['type'], code: string, template?: string | null): BatchEntryOut[] {
@@ -134,9 +144,10 @@ export class PrintBatch {
 
   private async run(call: () => Promise<LabelBatchOut>) {
     this.busy.set(true);
+    this.changes++;
     try {
       this.state.set(await call());
-      this.lastFetch = Date.now();
+      this.changes++;
       this.error.set('');
       this.askAfterPrint.set(false);
     } catch (e) {
