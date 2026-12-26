@@ -27,6 +27,11 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    # Angular says which TypeScript it builds with (a range one minor wide), so a newer one breaks
+    # `npm ci`. It moves by hand, with the Angular version that allows it; patches still come.
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   # Base images and the pinned uv binary in the Dockerfiles. Python stays on 3.13 until changed by hand.
   - package-ecosystem: docker
