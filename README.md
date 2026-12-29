@@ -202,6 +202,14 @@ Without it, the same compose file on a plain port (`REALDATA_PORT`, default 8089
     scripts/dev.sh logs api
     scripts/dev.sh down
 
+A saved file is served without a rebuild: the backend's two packages (`backend/config`,
+`backend/inventory`) are mounted over the copies in the image, where gunicorn reloads them, and the
+frontend is Angular's dev server, in front of nginx with the deployed `nginx.conf`. Both work the same
+under `devserver up` and plain `docker compose`. A new migration still needs `devserver restart api`, and
+so does a change to a template; a dependency added to `frontend/package.json` needs
+`devserver restart web`, which installs it; a change to `pyproject.toml`, `uv.lock`, the Dockerfile,
+`entrypoint.sh` or `manage.py` needs `devserver up`, which builds. Nothing watches for any of these.
+
 Either way it builds the working tree, runs its migrations on `dev-data/current`, and has a fixed,
 non-secret `SECRET_KEY` and no MCP endpoint (set `TROVE_DEV_MCP_TOKEN` for one, or make a personal
 token on the copy). It is a separate

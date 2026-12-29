@@ -1,0 +1,6 @@
+{
+  "/api": { "target": "http://nginx:80" },
+  "/admin": { "target": "http://nginx:80" },
+  "/static": { "target": "http://nginx:80" },
+  "/s/": { "target": "http://nginx:80" }
+}

@@ -1,7 +1,13 @@
 # Development stack on a local copy of the server's real data: see "Developing with real data" in the
-# README. The working tree is built as in compose.yaml, but the data is the folder dev-data/current
-# (made by scripts/pull-data.sh) instead of the `data` volume. Nothing here connects to the server: the
-# copy only ever flows server -> this machine.
+# README. The data is the folder dev-data/current (made by scripts/pull-data.sh) instead of the `data`
+# volume. Nothing here connects to the server: the copy only ever flows server -> this machine.
+#
+# A saved file is served without a rebuild, which is where this differs from compose.yaml:
+#   api    the backend image as deployed, with the source mounted over its copy and gunicorn told
+#          to reload.
+#   web    Angular's dev server on the frontend folder, in place of the built site.
+#   nginx  the deployed nginx.conf, behind the dev server: the API, the admin's files and photos go
+#          through it as on the server.
 #
 #   devserver up                                                       https://web-<worktree>.trove.dev.localhost
 #   docker compose -f docker-compose.dev.yml up -d --build --wait     http://localhost:8089 (REALDATA_PORT)
@@ -30,6 +36,10 @@ services:
       MCP_TOKEN: ${TROVE_DEV_MCP_TOKEN:-}
       TZ: ${TZ:-Europe/London}
       X_ACCEL_PREFIX: /protected-media
+      # entrypoint.sh starts gunicorn, which also takes arguments from here: replace the workers when
+      # a Python file one has loaded changes. `poll` has gunicorn look for changes itself, once a
+      # second: an edit made on a Mac is not announced inside the container.
+      GUNICORN_CMD_ARGS: --reload --reload-engine poll
     command:
       - sh
       - -c
@@ -52,6 +62,12 @@ services:
     volumes:
       - ./dev-data/current:/data
       - static:/static
+      # The source, read-only, over the copy in the image: the two packages, and not all of backend/,
+      # so that the image's /app/.venv beside them stays as it was built. Nothing here runs a
+      # migration (`devserver restart api` does), and manage.py, entrypoint.sh and what is installed
+      # (pyproject.toml, uv.lock, the Dockerfile) take a build: `devserver up`.
+      - ./backend/config:/app/config:ro
+      - ./backend/inventory:/app/inventory:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/auth/session', timeout=5)"]
       interval: 30s
@@ -61,14 +77,44 @@ services:
       start_period: 300s
       start_interval: 2s
 
+  # The app, from Angular's dev server: a saved file is rebuilt in a second or so and the browser
+  # reloads itself. Everything that is not the app goes on to nginx (frontend/proxy.conf.docker.json).
   web:
-    build: ./frontend
+    image: node:lts-alpine
+    working_dir: /app
+    # `npm install`, not `npm ci`, which would empty node_modules on every start, so a dependency
+    # added to package.json is installed at the next start: `devserver restart web`. --poll because
+    # an edit made on a Mac is not announced inside the container.
+    command:
+      - sh
+      - -c
+      - npm install && exec npx ng serve --host 0.0.0.0 --port 4200 --poll 1000 --proxy-config proxy.conf.docker.json
+    depends_on:
+      nginx:
+        condition: service_healthy
+    ports:
+      - "${REALDATA_PORT:-8089}:4200"
+    volumes:
+      - ./frontend:/app
+      # The container's own, never this machine's: some packages are built for the system they run on.
+      - web_node_modules:/app/node_modules
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4200/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # The first start installs every package.
+      start_period: 300s
+      start_interval: 2s
+
+  # nginx with the configuration the server runs. The app it would serve is never asked for here.
+  nginx:
+    image: nginx:alpine
     depends_on:
       api:
         condition: service_healthy
-    ports:
-      - "${REALDATA_PORT:-8089}:80"
     volumes:
+      - ./frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ./dev-data/current:/data:ro
       - static:/static:ro
     healthcheck:
@@ -81,3 +127,4 @@ services:
 
 volumes:
   static: # Django admin's CSS and JS, rewritten on every start. Disposable.
+  web_node_modules: # The dev server's installed packages. Disposable: the next start installs them again.
